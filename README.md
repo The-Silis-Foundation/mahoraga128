@@ -41,13 +41,9 @@
 ---
 
 ## PPA Fighting Arena Summary (`docs/ppa_arena.md`)
-Verified in lockstep (`GHDL 4.1.0` / `iverilog` / `Yosys 0.66 xc7` — zero fabricated numbers):
-- **Performance (Cycles, lower is better):**
-  - `scalar_control`: Mahoraga **982** vs. NEORV32 1,049 / PicoRV32 1,572 (**1.07×–1.60×**)
-  - `bitmanip_wire`: Mahoraga **11,225** vs. PicoRV32 101,646 / NEORV32 175,459 (**9.06×–15.63×**)
-  - `swar_pixel_blend`: Mahoraga **2,312** vs. PicoRV32 19,560 / NEORV32 48,451 (**8.46×–20.96×**)
-  - `int8_gemm8x8`: Mahoraga **7,652** vs. NEORV32 19,758 / PicoRV32 28,066 (**2.58×–3.67×**); GEMMrv32 CFS **4,953** (1.54× faster than Mahoraga)
-- **Xilinx 7-Series (`xc7`) Core Area:** `Mahoraga_v0` = 11,550 LUTs / 3,358 FFs / 16 DSP48E1; `PicoRV32` = 1,448 LUTs / 839 FFs / 4 DSP48E1; `NEORV32_CPU` = 1,582 LUTs / 988 FFs / 4 DSP48E1.
+Verified across **9 workloads (7 families)** in lockstep simulation and **Vivado 2024.2** OOC P&R (`xc7a100tcsg324-1`):
+- **Cycle Speedup vs. Scalar RV32IM (`PicoRV32` / `NEORV32`):** **1.07×–1.60×** (`scalar_control`), **1.13×–1.45×** (`fast_math`), **9.06×–15.63×** (`bitmanip_wire`), **8.46×–20.96×** (`swar_pixel_blend`), **2.50×–4.91×** (`crypto_chacha`), **2.23×–3.19×** (`fp32_matmul8x8` bit-bang IEEE-754). On `int8_gemm32x32`, Mahoraga beats `NEORV32`/`PicoRV32` by **4.77×–6.85×**, while `GEMMrv32`'s dedicated 8×8 systolic CFS wins by **2.17×** (`94,601` vs. `205,476` cycles).
+- **Vivado 2024.2 Post-P&R (`xc7a100tcsg324-1`):** `Mahoraga v0.3` = **9,225 LUTs** (`176` LUTRAMs in `rf_shared`), **1,382 FFs**, **13 DSP48E1**, **29.36 MHz** (bottlenecked by 37-level `PEXT` loop in `fu_shift_perm`); `PicoRV32` = 1,402 LUTs / 778 FFs / 4 DSPs / **142.90 MHz**; `NEORV32_CPU` = 1,515 LUTs / 894 FFs / 4 DSPs / **109.17 MHz**; `GEMMrv32` = 1,670 LUTs / 1,193 FFs / 4 DSPs / **114.12 MHz**.
 - **RV32IM Software Emulator (`sw/emulators/rv32i_emu.s`):** Runs GCC `-O2` `scalar_control` to exact `0x5E26A02F` in **23,518 host cycles** (**64.43 HCPI**).
 
 ## Quickstart

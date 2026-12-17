@@ -20,11 +20,26 @@ PICORV32_V = REPO_ROOT / "build" / "arena_refs" / "picorv32" / "picorv32.v"
 
 GOLDEN = {
     "scalar_control":   0x5E26A02F,
+    "fast_math":        0xF87F43EC,
     "bitmanip_wire":    0x9A3321D4,
     "swar_pixel_blend": 0x28ECB71A,
+    "swar_fir16":       0x3B8038A1,
+    "crypto_chacha":    0x9F8E8DF5,
     "int8_gemm8x8":     0x53E18282,
+    "int8_gemm32x32":   0xFFC3F76F,
+    "fp32_matmul8x8":   0x8FA985FD,
 }
-ID_TO_NAME = {1: "scalar_control", 2: "bitmanip_wire", 3: "swar_pixel_blend", 4: "int8_gemm8x8"}
+ID_TO_NAME = {
+    1: "scalar_control",
+    2: "fast_math",
+    3: "bitmanip_wire",
+    4: "swar_pixel_blend",
+    5: "swar_fir16",
+    6: "crypto_chacha",
+    7: "int8_gemm8x8",
+    8: "int8_gemm32x32",
+    9: "fp32_matmul8x8",
+}
 
 
 def make_neorv32_imem_vhd(bin_path: Path, out_vhd: Path) -> None:
@@ -60,7 +75,7 @@ def run_mahoraga() -> Dict[str, Tuple[int, int]]:
                        cwd=REPO_ROOT, check=True)
         p = subprocess.run([
             "ghdl", "-r", "--std=08", "--workdir=build", "tb_mahoraga",
-            f"-gG_IMEM_FILE={hex_f}", f"-gG_TRACE_FILE={tr_f}", "-gG_MAX_CYCLES=50000"
+            f"-gG_IMEM_FILE={hex_f}", f"-gG_TRACE_FILE={tr_f}", "-gG_MAX_CYCLES=500000"
         ], cwd=REPO_ROOT, capture_output=True, text=True, check=True)
         m = re.search(r"finished after (\d+) cycles", p.stdout + p.stderr)
         cycles = int(m.group(1))
@@ -128,7 +143,7 @@ def run_neorv32_family(rv_gcc: str, objcopy: str, use_cfs: bool, tag: str) -> Di
     p = subprocess.run([
         "ghdl", "-r", "--std=08", f"--workdir={work_dir}", "--work=neorv32", "tb_neorv32_arena",
         f"-gG_CFS_EN={'true' if use_cfs else 'false'}", f"-gG_TAG={tag}",
-        "--ieee-asserts=disable", "--assert-level=error", "--stop-time=5ms"
+        "--ieee-asserts=disable", "--assert-level=error", "--stop-time=20ms"
     ], capture_output=True, text=True, check=True)
 
     res: Dict[str, Tuple[int, int]] = {}

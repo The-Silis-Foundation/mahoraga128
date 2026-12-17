@@ -76,30 +76,34 @@ begin
     eff_waddr_o(p) <= calc_eff_addr(waddr_i(p), wind_i(p), ind_vec_reg(4 downto 0));
   end generate gen_waddr;
 
+  -- Control/indirect offset register (with synchronous reset)
+  process (clk_i)
+  begin
+    if rising_edge(clk_i) then
+      if rst_i = '1' then
+        ind_vec_reg <= (others => '0');
+      elsif G_INDIRECT_EN and ind_we_i = '1' then
+        ind_vec_reg <= ind_wdata_i(24 downto 0);
+      end if;
+    end if;
+  end process;
+
+  -- Reset-free synchronous RAM write so Vivado/Yosys infer distributed LUTRAM
   process (clk_i)
     variable v_waddr : rf_idx_t;
     variable v_idx   : natural;
   begin
     if rising_edge(clk_i) then
-      if rst_i = '1' then
-        rf_mem      <= (others => (others => '0'));
-        ind_vec_reg <= (others => '0');
-      else
-        if G_INDIRECT_EN and ind_we_i = '1' then
-          ind_vec_reg <= ind_wdata_i(24 downto 0);
-        end if;
-
-        for p in 0 to G_WRITE_PORTS-1 loop
-          if we_i(p) = '1' then
-            v_waddr := calc_eff_addr(waddr_i(p), wind_i(p), ind_vec_reg(4 downto 0));
-            v_idx   := to_integer(unsigned(v_waddr));
-            if (G_SINK_IDX < 0 or v_idx /= G_SINK_IDX) and
-               (sink_en_i = '0' or v_waddr /= sink_idx_i) then
-              rf_mem(v_idx) <= wdata_i(p);
-            end if;
+      for p in 0 to G_WRITE_PORTS-1 loop
+        if we_i(p) = '1' then
+          v_waddr := calc_eff_addr(waddr_i(p), wind_i(p), ind_vec_reg(4 downto 0));
+          v_idx   := to_integer(unsigned(v_waddr));
+          if (G_SINK_IDX < 0 or v_idx /= G_SINK_IDX) and
+             (sink_en_i = '0' or v_waddr /= sink_idx_i) then
+            rf_mem(v_idx) <= wdata_i(p);
           end if;
-        end loop;
-      end if;
+        end if;
+      end loop;
     end if;
   end process;
 
