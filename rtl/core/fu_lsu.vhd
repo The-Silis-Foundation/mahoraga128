@@ -1,0 +1,172 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- =============================================================================
+-- Mahoraga v0 - Registered Load/Store Unit (LSU) with Base+Offset AGU
+-- 100% Vendor-Independent VHDL-2008
+-- =============================================================================
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use work.mahoraga_pkg.all;
+
+entity fu_lsu is
+  port (
+    clk_i      : in  std_logic;
+    rst_i      : in  std_logic;
+    -- Transport bus operand/trigger ports
+    addr_we_i  : in  std_logic;
+    addr_i     : in  xlen_t;
+    wdata_we_i : in  std_logic;
+    wdata_i    : in  xlen_t;
+    trig_we_i  : in  std_logic;
+    trig_op_i  : in  std_logic_vector(3 downto 0);
+    trig_off_i : in  xlen_t;
+    -- Bus output
+    rdata_o    : out xlen_t;
+    -- External memory request/response
+    dmem_req_o : out dmem_req_t;
+    dmem_rsp_i : in  dmem_rsp_t;
+    stall_o    : out std_logic;
+    err_o      : out std_logic
+  );
+end entity fu_lsu;
+
+architecture rtl of fu_lsu is
+  constant BYTE_OFF_W : natural := 2 + (XLEN/64); -- 2 for XLEN=32, 3 for XLEN=64
+
+  signal base_reg     : xlen_t := (others => '0');
+  signal wdata_reg    : xlen_t := (others => '0');
+  signal off_reg      : xlen_t := (others => '0');
+  signal opc_reg      : std_logic_vector(3 downto 0) := (others => '0');
+  signal req_pend_reg : std_logic := '0';
+  signal rsp_pend_reg : std_logic := '0';
+  signal rsp_opc_reg  : std_logic_vector(3 downto 0) := (others => '0');
+  signal rsp_boff_reg : std_logic_vector(BYTE_OFF_W-1 downto 0) := (others => '0');
+  signal rdata_reg    : xlen_t := (others => '0');
+
+  signal eff_addr     : xlen_t;
+  signal is_store     : boolean;
+begin
+
+  eff_addr <= std_logic_vector(unsigned(base_reg) + unsigned(off_reg));
+  is_store <= (opc_reg = LSU_OP_ST_B) or (opc_reg = LSU_OP_ST_H) or
+              (opc_reg = LSU_OP_ST_W) or (opc_reg = LSU_OP_ST_D);
+
+  rdata_o <= rdata_reg;
+  stall_o <= '1' when ((req_pend_reg = '1' or rsp_pend_reg = '1') and dmem_rsp_i.ready = '0') else '0';
+  err_o   <= rsp_pend_reg and dmem_rsp_i.err;
+
+  -- Combinational memory request driven strictly from registered AGU/operand state
+  process (req_pend_reg, eff_addr, opc_reg, wdata_reg, is_store)
+    variable v_req  : dmem_req_t;
+    variable v_boff : natural;
+  begin
+    v_req := DMEM_REQ_IDLE;
+    if req_pend_reg = '1' then
+      v_req.en   := '1';
+      v_req.addr := eff_addr;
+      v_boff     := to_integer(unsigned(eff_addr(BYTE_OFF_W-1 downto 0)));
+      if is_store then
+        v_req.we := '1';
+        case opc_reg is
+          when LSU_OP_ST_B =>
+            v_req.wstrb(v_boff) := '1';
+            v_req.wdata((v_boff+1)*8-1 downto v_boff*8) := wdata_reg(7 downto 0);
+          when LSU_OP_ST_H =>
+            v_req.wstrb(v_boff+1 downto v_boff) := "11";
+            v_req.wdata((v_boff+2)*8-1 downto v_boff*8) := wdata_reg(15 downto 0);
+          when LSU_OP_ST_W =>
+            if XLEN = 64 and v_boff >= 4 then
+              v_req.wstrb := (others => '0');
+              v_req.wstrb(v_req.wstrb'high downto v_req.wstrb'high-3) := "1111";
+              v_req.wdata(v_req.wdata'high downto v_req.wdata'high-31) := wdata_reg(31 downto 0);
+            else
+              v_req.wstrb := (others => '0');
+              v_req.wstrb(3 downto 0) := "1111";
+              v_req.wdata(31 downto 0) := wdata_reg(31 downto 0);
+            end if;
+          when others => -- ST_D
+            v_req.wstrb := (others => '1');
+            v_req.wdata := wdata_reg;
+        end case;
+      end if;
+    end if;
+    dmem_req_o <= v_req;
+  end process;
+
+  process (clk_i)
+    variable v_boff  : natural;
+    variable v_byte  : std_logic_vector(7 downto 0);
+    variable v_half  : std_logic_vector(15 downto 0);
+    variable v_word  : std_logic_vector(31 downto 0);
+    variable v_rdata : xlen_t;
+  begin
+    if rising_edge(clk_i) then
+      if rst_i = '1' then
+        base_reg     <= (others => '0');
+        wdata_reg    <= (others => '0');
+        off_reg      <= (others => '0');
+        opc_reg      <= (others => '0');
+        req_pend_reg <= '0';
+        rsp_pend_reg <= '0';
+        rsp_opc_reg  <= (others => '0');
+        rsp_boff_reg <= (others => '0');
+        rdata_reg    <= (others => '0');
+      else
+        -- Latch new bus inputs
+        if addr_we_i = '1' then
+          base_reg <= addr_i;
+        end if;
+        if wdata_we_i = '1' then
+          wdata_reg <= wdata_i;
+        end if;
+        if trig_we_i = '1' then
+          off_reg      <= trig_off_i;
+          opc_reg      <= trig_op_i;
+          req_pend_reg <= '1';
+        elsif req_pend_reg = '1' and dmem_rsp_i.ready = '1' then
+          req_pend_reg <= '0';
+        end if;
+
+        -- Track load response stage
+        if req_pend_reg = '1' and dmem_rsp_i.ready = '1' and (not is_store) then
+          rsp_pend_reg <= '1';
+          rsp_opc_reg  <= opc_reg;
+          rsp_boff_reg <= eff_addr(BYTE_OFF_W-1 downto 0);
+        elsif rsp_pend_reg = '1' and dmem_rsp_i.ready = '1' then
+          rsp_pend_reg <= '0';
+        end if;
+
+        -- Align & sign/zero-extend load response into registered output
+        if rsp_pend_reg = '1' and dmem_rsp_i.ready = '1' then
+          v_boff  := to_integer(unsigned(rsp_boff_reg));
+          v_rdata := (others => '0');
+          case rsp_opc_reg is
+            when LSU_OP_LD_B =>
+              v_byte  := dmem_rsp_i.rdata((v_boff+1)*8-1 downto v_boff*8);
+              v_rdata := std_logic_vector(resize(signed(v_byte), XLEN));
+            when LSU_OP_LD_BU =>
+              v_byte  := dmem_rsp_i.rdata((v_boff+1)*8-1 downto v_boff*8);
+              v_rdata := std_logic_vector(resize(unsigned(v_byte), XLEN));
+            when LSU_OP_LD_H =>
+              v_half  := dmem_rsp_i.rdata((v_boff+2)*8-1 downto v_boff*8);
+              v_rdata := std_logic_vector(resize(signed(v_half), XLEN));
+            when LSU_OP_LD_HU =>
+              v_half  := dmem_rsp_i.rdata((v_boff+2)*8-1 downto v_boff*8);
+              v_rdata := std_logic_vector(resize(unsigned(v_half), XLEN));
+            when LSU_OP_LD_W =>
+              if XLEN = 64 and v_boff >= 4 then
+                v_word := dmem_rsp_i.rdata(dmem_rsp_i.rdata'high downto dmem_rsp_i.rdata'high-31);
+              else
+                v_word := dmem_rsp_i.rdata(31 downto 0);
+              end if;
+              v_rdata := std_logic_vector(resize(signed(v_word), XLEN));
+            when others => -- LD_D
+              v_rdata := dmem_rsp_i.rdata;
+          end case;
+          rdata_reg <= v_rdata;
+        end if;
+      end if;
+    end if;
+  end process;
+
+end architecture rtl;

@@ -1,0 +1,265 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- =============================================================================
+-- Mahoraga v0 - Core Architecture Package
+-- 100% Vendor-Independent VHDL-2008
+-- =============================================================================
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+package mahoraga_pkg is
+
+  -- ---------------------------------------------------------------------------
+  -- Baseline Datapath & Bundle Parameters
+  -- ---------------------------------------------------------------------------
+  constant XLEN           : natural := 32;
+  constant NUM_BUSES      : natural := 8;
+  constant INST_WIDTH     : natural := 128;
+
+  -- Shared Register File Parameters
+  constant RF_NUM_REGS    : natural := 64;
+  constant RF_ADDR_W      : natural := 6;
+  constant RF_READ_PORTS  : natural := 4;
+  constant RF_WRITE_PORTS : natural := 1;
+  constant RF_INDIRECT_EN : boolean := true;
+  constant RF_SINK_IDX    : integer := -1; -- -1 = disabled; 0 or 32 = suppress writes to that reg
+
+  -- Coarse-Grained Functional Unit Multiplicity & Enables
+  constant N_ALU_SWAR     : natural := 2;
+  constant N_LSU          : natural := 2;
+  constant N_SHIFT_PERM   : natural := 1;
+  constant N_MUL_DIV      : natural := 1;
+  constant N_GCU          : natural := 1;
+
+  constant FU_DIV_EN      : boolean := true;
+  constant SWAR_NIBBLE_EN : boolean := false;
+  constant FU_AMO_EN      : boolean := false;
+  constant FU_MMU_EN      : boolean := false;
+  constant FU_FPU_F_EN    : boolean := false;
+  constant FU_FPU_D_EN    : boolean := false;
+  constant FU_TIMED_IO_EN : boolean := false;
+
+  -- ---------------------------------------------------------------------------
+  -- Common Subtypes & Bus-Enable Bitmasks
+  -- ---------------------------------------------------------------------------
+  subtype xlen_t      is std_logic_vector(XLEN-1 downto 0);
+  subtype wstrb_t     is std_logic_vector(XLEN/8-1 downto 0);
+  subtype inst_t      is std_logic_vector(INST_WIDTH-1 downto 0);
+  subtype rf_idx_t    is std_logic_vector(RF_ADDR_W-1 downto 0);
+  subtype bus_mask_t  is std_logic_vector(NUM_BUSES-1 downto 0);
+  subtype lane_mode_t is std_logic_vector(1 downto 0);
+  subtype guard_t     is std_logic_vector(2 downto 0);
+
+  type xlen_arr_t     is array (natural range <>) of xlen_t;
+  type rf_idx_arr_t   is array (natural range <>) of rf_idx_t;
+  type bus_mask_arr_t is array (natural range <>) of bus_mask_t;
+
+  constant BUS_MASK_ALL : bus_mask_t := (others => '1');
+
+  -- ---------------------------------------------------------------------------
+  -- Memory Interface Record Types (Strictly Memory-Free Core Boundary)
+  -- ---------------------------------------------------------------------------
+  type imem_req_t is record
+    en   : std_logic;
+    addr : xlen_t;
+  end record;
+
+  type imem_rsp_t is record
+    rdata : inst_t;
+    ready : std_logic;
+    err   : std_logic;
+  end record;
+
+  type dmem_req_t is record
+    en    : std_logic;
+    we    : std_logic;
+    wstrb : wstrb_t;
+    addr  : xlen_t;
+    wdata : xlen_t;
+  end record;
+
+  type dmem_rsp_t is record
+    rdata : xlen_t;
+    ready : std_logic;
+    err   : std_logic;
+  end record;
+
+  type dmem_req_arr_t is array (0 to N_LSU-1) of dmem_req_t;
+  type dmem_rsp_arr_t is array (0 to N_LSU-1) of dmem_rsp_t;
+
+  constant IMEM_REQ_IDLE : imem_req_t := (en => '0', addr => (others => '0'));
+  constant DMEM_REQ_IDLE : dmem_req_t := (
+    en    => '0',
+    we    => '0',
+    wstrb => (others => '0'),
+    addr  => (others => '0'),
+    wdata => (others => '0')
+  );
+
+  -- ---------------------------------------------------------------------------
+  -- Bundle Header & Guard Encodings
+  -- ---------------------------------------------------------------------------
+  constant FMT_6BUS_IMM21 : std_logic_vector(1 downto 0) := "00";
+  constant FMT_8BUS_FULL  : std_logic_vector(1 downto 0) := "01";
+  constant FMT_5BUS_IMM32 : std_logic_vector(1 downto 0) := "10";
+  constant FMT_4BUS_IMM32 : std_logic_vector(1 downto 0) := FMT_5BUS_IMM32; -- alias
+
+  -- CSR Addresses
+  constant CSR_STATUS_ADDR  : natural := 16#00#;
+  constant CSR_FLAGS_ADDR   : natural := 16#01#;
+  constant CSR_LINK_ADDR    : natural := 16#02#;
+  constant CSR_RF_SINK_ADDR : natural := 16#03#;
+  constant CSR_MFEAT0_ADDR  : natural := 16#10#;
+  constant CSR_MFEAT1_ADDR  : natural := 16#11#;
+
+  constant LANE_1X : lane_mode_t := "00";
+  constant LANE_2X : lane_mode_t := "01";
+  constant LANE_4X : lane_mode_t := "10";
+  constant LANE_8X : lane_mode_t := "11";
+
+  constant GRD_ALWAYS : guard_t := "000";
+  constant GRD_Z      : guard_t := "001";
+  constant GRD_NZ     : guard_t := "010";
+  constant GRD_C      : guard_t := "011";
+  constant GRD_NC     : guard_t := "100";
+  constant GRD_ANY    : guard_t := "101";
+  constant GRD_ALL    : guard_t := "110";
+  constant GRD_EVENT  : guard_t := "111";
+
+  type flags_t is record
+    z     : std_logic;
+    c     : std_logic;
+    any_f : std_logic;
+    all_f : std_logic;
+    event : std_logic;
+  end record;
+
+  constant FLAGS_ZERO : flags_t := (z => '0', c => '0', any_f => '0', all_f => '0', event => '0');
+
+  -- ---------------------------------------------------------------------------
+  -- Functional Unit Operation Encodings
+  -- ---------------------------------------------------------------------------
+  -- ALU_SWAR (4-bit op)
+  constant ALU_OP_ADD         : std_logic_vector(3 downto 0) := "0000";
+  constant ALU_OP_SUB         : std_logic_vector(3 downto 0) := "0001";
+  constant ALU_OP_ADD_SAT     : std_logic_vector(3 downto 0) := "0010";
+  constant ALU_OP_SUB_SAT     : std_logic_vector(3 downto 0) := "0011";
+  constant ALU_OP_MIN         : std_logic_vector(3 downto 0) := "0100";
+  constant ALU_OP_MAX         : std_logic_vector(3 downto 0) := "0101";
+  constant ALU_OP_AND         : std_logic_vector(3 downto 0) := "0110";
+  constant ALU_OP_OR          : std_logic_vector(3 downto 0) := "0111";
+  constant ALU_OP_XOR         : std_logic_vector(3 downto 0) := "1000";
+  constant ALU_OP_NOT         : std_logic_vector(3 downto 0) := "1001";
+  constant ALU_OP_CMP_EQ      : std_logic_vector(3 downto 0) := "1010";
+  constant ALU_OP_CMP_LTU     : std_logic_vector(3 downto 0) := "1011";
+  constant ALU_OP_CMP_LTS     : std_logic_vector(3 downto 0) := "1100";
+  constant ALU_OP_SELECT_MASK : std_logic_vector(3 downto 0) := "1101";
+
+  -- SHIFT_PERM (4-bit op)
+  constant SHF_OP_SLL         : std_logic_vector(3 downto 0) := "0000";
+  constant SHF_OP_SRL         : std_logic_vector(3 downto 0) := "0001";
+  constant SHF_OP_SRA         : std_logic_vector(3 downto 0) := "0010";
+  constant SHF_OP_ROL         : std_logic_vector(3 downto 0) := "0011";
+  constant SHF_OP_ROR         : std_logic_vector(3 downto 0) := "0100";
+  constant SHF_OP_BEXT        : std_logic_vector(3 downto 0) := "0101";
+  constant SHF_OP_BINS        : std_logic_vector(3 downto 0) := "0110";
+  constant SHF_OP_PEXT        : std_logic_vector(3 downto 0) := "0111";
+  constant SHF_OP_BSWAP       : std_logic_vector(3 downto 0) := "1000";
+  constant SHF_OP_SHUFFLE     : std_logic_vector(3 downto 0) := "1001";
+  constant SHF_OP_ZIP         : std_logic_vector(3 downto 0) := "1010";
+  constant SHF_OP_UNZIP       : std_logic_vector(3 downto 0) := "1011";
+  constant SHF_OP_POPCNT      : std_logic_vector(3 downto 0) := "1100";
+  constant SHF_OP_CLZ         : std_logic_vector(3 downto 0) := "1101";
+  constant SHF_OP_FIRST_MATCH : std_logic_vector(3 downto 0) := "1110";
+
+  -- MUL_DIV (4-bit op)
+  constant MUL_OP_MUL         : std_logic_vector(3 downto 0) := "0000";
+  constant MUL_OP_MULH        : std_logic_vector(3 downto 0) := "0001";
+  constant MUL_OP_MULHU       : std_logic_vector(3 downto 0) := "0010";
+  constant MUL_OP_MULHSU      : std_logic_vector(3 downto 0) := "0011";
+  constant MUL_OP_MAC         : std_logic_vector(3 downto 0) := "0100";
+  constant MUL_OP_DOT         : std_logic_vector(3 downto 0) := "0101";
+  constant MUL_OP_DIV         : std_logic_vector(3 downto 0) := "0110";
+  constant MUL_OP_DIVU        : std_logic_vector(3 downto 0) := "0111";
+  constant MUL_OP_REM         : std_logic_vector(3 downto 0) := "1000";
+  constant MUL_OP_REMU        : std_logic_vector(3 downto 0) := "1001";
+
+  -- LSU (4-bit op)
+  constant LSU_OP_LD_B        : std_logic_vector(3 downto 0) := "0000";
+  constant LSU_OP_LD_BU       : std_logic_vector(3 downto 0) := "0001";
+  constant LSU_OP_LD_H        : std_logic_vector(3 downto 0) := "0010";
+  constant LSU_OP_LD_HU       : std_logic_vector(3 downto 0) := "0011";
+  constant LSU_OP_LD_W        : std_logic_vector(3 downto 0) := "0100";
+  constant LSU_OP_ST_B        : std_logic_vector(3 downto 0) := "0101";
+  constant LSU_OP_ST_H        : std_logic_vector(3 downto 0) := "0110";
+  constant LSU_OP_ST_W        : std_logic_vector(3 downto 0) := "0111";
+  constant LSU_OP_LD_D        : std_logic_vector(3 downto 0) := "1000";
+  constant LSU_OP_ST_D        : std_logic_vector(3 downto 0) := "1001";
+
+  -- GCU (3-bit op)
+  constant GCU_OP_JUMP        : std_logic_vector(2 downto 0) := "000";
+  constant GCU_OP_CALL        : std_logic_vector(2 downto 0) := "001";
+  constant GCU_OP_TBL_BASE    : std_logic_vector(2 downto 0) := "010";
+  constant GCU_OP_TBL_JUMP    : std_logic_vector(2 downto 0) := "011";
+  constant GCU_OP_CSR_RD      : std_logic_vector(2 downto 0) := "100";
+  constant GCU_OP_CSR_WR      : std_logic_vector(2 downto 0) := "101";
+
+  -- ---------------------------------------------------------------------------
+  -- Global Source & Destination Socket IDs (Decoded from Per-Bus Local Maps)
+  -- ---------------------------------------------------------------------------
+  type src_socket_t is (
+    SRC_NONE, SRC_IMM,
+    SRC_RFR0, SRC_RFR1, SRC_RFR2, SRC_RFR3,
+    SRC_ALU0_RES, SRC_ALU1_RES,
+    SRC_SHIFT0_RES, SRC_MUL0_RES,
+    SRC_LSU0_RDATA, SRC_LSU1_RDATA,
+    SRC_GCU0_PC, SRC_GCU0_CSR
+  );
+
+  type dst_socket_t is (
+    DST_NONE, DST_RFW0, DST_RF_IND,
+    DST_ALU0_A, DST_ALU0_M, DST_ALU0_TRIG,
+    DST_ALU1_A, DST_ALU1_M, DST_ALU1_TRIG,
+    DST_SHIFT0_A, DST_SHIFT0_C, DST_SHIFT0_TRIG,
+    DST_MUL0_A, DST_MUL0_TRIG,
+    DST_LSU0_ADDR, DST_LSU0_WDATA, DST_LSU0_TRIG,
+    DST_LSU1_ADDR, DST_LSU1_WDATA, DST_LSU1_TRIG,
+    DST_GCU0_A, DST_GCU0_TRIG
+  );
+
+  -- Table-driven per-bus source socket map (8 entries per bus)
+  type bus_src_map_t is array (0 to NUM_BUSES-1, 0 to 7) of src_socket_t;
+  constant BUS_SRC_MAP : bus_src_map_t := (
+    0 => (SRC_NONE, SRC_IMM, SRC_RFR0, SRC_RFR1, SRC_ALU0_RES,   SRC_ALU1_RES,   SRC_LSU0_RDATA, SRC_GCU0_CSR),
+    1 => (SRC_NONE, SRC_IMM, SRC_RFR1, SRC_RFR2, SRC_ALU0_RES,   SRC_SHIFT0_RES, SRC_LSU1_RDATA, SRC_GCU0_PC),
+    2 => (SRC_NONE, SRC_IMM, SRC_RFR2, SRC_RFR3, SRC_ALU1_RES,   SRC_SHIFT0_RES, SRC_MUL0_RES,   SRC_LSU0_RDATA),
+    3 => (SRC_NONE, SRC_IMM, SRC_RFR0, SRC_RFR3, SRC_ALU0_RES,   SRC_MUL0_RES,   SRC_LSU1_RDATA, SRC_GCU0_CSR),
+    4 => (SRC_NONE, SRC_IMM, SRC_RFR0, SRC_RFR1, SRC_ALU0_RES,   SRC_ALU1_RES,   SRC_SHIFT0_RES, SRC_LSU0_RDATA),
+    5 => (SRC_NONE, SRC_IMM, SRC_RFR2, SRC_RFR3, SRC_ALU0_RES,   SRC_ALU1_RES,   SRC_MUL0_RES,   SRC_LSU1_RDATA),
+    6 => (SRC_NONE, SRC_IMM, SRC_RFR0, SRC_RFR2, SRC_ALU0_RES,   SRC_SHIFT0_RES, SRC_LSU0_RDATA, SRC_GCU0_PC),
+    7 => (SRC_NONE, SRC_IMM, SRC_RFR1, SRC_RFR3, SRC_ALU1_RES,   SRC_MUL0_RES,   SRC_LSU1_RDATA, SRC_GCU0_CSR)
+  );
+
+  -- Helper: evaluate 3-bit guard against current flags
+  function eval_guard(g : guard_t; f : flags_t) return boolean;
+
+end package mahoraga_pkg;
+
+package body mahoraga_pkg is
+
+  function eval_guard(g : guard_t; f : flags_t) return boolean is
+  begin
+    case g is
+      when GRD_ALWAYS => return true;
+      when GRD_Z      => return (f.z = '1');
+      when GRD_NZ     => return (f.z = '0');
+      when GRD_C      => return (f.c = '1');
+      when GRD_NC     => return (f.c = '0');
+      when GRD_ANY    => return (f.any_f = '1');
+      when GRD_ALL    => return (f.all_f = '1');
+      when GRD_EVENT  => return (f.event = '1');
+      when others     => return false;
+    end case;
+  end function eval_guard;
+
+end package body mahoraga_pkg;

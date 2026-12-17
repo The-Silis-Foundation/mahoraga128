@@ -1,0 +1,683 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- =============================================================================
+-- Mahoraga v0 - Flat Transport-Triggered Architecture (TTA-SWAR) Core
+-- 100% Vendor-Independent, Strictly Memory-Free VHDL-2008
+-- =============================================================================
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use work.mahoraga_pkg.all;
+
+entity mahoraga_core is
+  generic (
+    G_BUS_SRC_MASK   : bus_mask_t := BUS_MASK_ALL;
+    G_BUS_DST_MASK   : bus_mask_t := BUS_MASK_ALL;
+    G_FU_DIV_EN      : boolean    := FU_DIV_EN;
+    G_RF_INDIRECT_EN : boolean    := RF_INDIRECT_EN;
+    G_SWAR_NIBBLE_EN : boolean    := SWAR_NIBBLE_EN
+  );
+  port (
+    clk_i       : in  std_logic;
+    rst_i       : in  std_logic;
+    -- Instruction Memory Interface (Memory-Free Boundary)
+    imem_req_o  : out imem_req_t;
+    imem_rsp_i  : in  imem_rsp_t;
+    -- Data Memory Interface (N_LSU Ports)
+    dmem_req_o  : out dmem_req_arr_t;
+    dmem_rsp_i  : in  dmem_rsp_arr_t;
+    -- Diagnostic & Event Inputs
+    lsu_wcoll_i : in  std_logic := '0';
+    event_i     : in  std_logic := '0';
+    -- Status & Trace Outputs (for TB / SoC)
+    halted_o    : out std_logic;
+    dbg_val_o   : out std_logic;
+    dbg_pc_o    : out xlen_t;
+    dbg_rf_we_o : out std_logic;
+    dbg_rf_wa_o : out rf_idx_t;
+    dbg_rf_wd_o : out xlen_t;
+    dbg_flags_o : out flags_t;
+    dbg_moves_o : out std_logic_vector(NUM_BUSES-1 downto 0)
+  );
+end entity mahoraga_core;
+
+architecture rtl of mahoraga_core is
+
+  -- ---------------------------------------------------------------------------
+  -- Pipeline & Decode Signals
+  -- ---------------------------------------------------------------------------
+  signal if_valid_reg : std_logic := '0';
+  signal rep_inst_reg : inst_t := (others => '0');
+  signal rep_act_reg  : std_logic := '0';
+  signal active_inst  : inst_t;
+  signal bundle_val   : std_logic;
+
+  signal fmt_f        : std_logic_vector(1 downto 0);
+  signal lane_f       : lane_mode_t;
+  signal repeat_f     : std_logic_vector(3 downto 0);
+  signal halt_f       : std_logic;
+  signal imm_val      : xlen_t;
+
+  -- RF-index field group
+  signal rfr_addr     : rf_idx_arr_t(0 to RF_READ_PORTS-1);
+  signal rfr_ind      : std_logic_vector(0 to RF_READ_PORTS-1);
+  signal rfr_data     : xlen_arr_t(0 to RF_READ_PORTS-1);
+  signal rfw_addr     : rf_idx_arr_t(0 to RF_WRITE_PORTS-1);
+  signal rfw_ind      : std_logic_vector(0 to RF_WRITE_PORTS-1);
+  signal rfw_we       : std_logic_vector(0 to RF_WRITE_PORTS-1);
+  signal rfw_data     : xlen_arr_t(0 to RF_WRITE_PORTS-1);
+  signal rfw_eff_addr : rf_idx_arr_t(0 to RF_WRITE_PORTS-1);
+  signal rf_ind_we    : std_logic;
+  signal rf_ind_wdata : xlen_t;
+
+  -- Decoded Per-Bus Moves
+  type dst_code_arr_t is array (0 to NUM_BUSES-1) of natural range 0 to 31;
+  type src_sock_arr_t is array (0 to NUM_BUSES-1) of src_socket_t;
+  type grd_arr_t      is array (0 to NUM_BUSES-1) of guard_t;
+
+  signal bus_guard    : grd_arr_t;
+  signal bus_src_sock : src_sock_arr_t;
+  signal bus_dst_code : dst_code_arr_t;
+  signal bus_active   : std_logic_vector(NUM_BUSES-1 downto 0);
+  signal bus_data     : xlen_arr_t(0 to NUM_BUSES-1);
+
+  -- FU Result & Control Signals
+  signal alu_res      : xlen_arr_t(0 to N_ALU_SWAR-1) := (others => (others => '0'));
+  signal alu_fwe      : std_logic_vector(0 to N_ALU_SWAR-1) := (others => '0');
+  signal alu_fz       : std_logic_vector(0 to N_ALU_SWAR-1) := (others => '0');
+  signal alu_fc       : std_logic_vector(0 to N_ALU_SWAR-1) := (others => '0');
+  signal alu_fany     : std_logic_vector(0 to N_ALU_SWAR-1) := (others => '0');
+  signal alu_fall     : std_logic_vector(0 to N_ALU_SWAR-1) := (others => '0');
+
+  signal shift_res    : xlen_t := (others => '0');
+  signal mul_res      : xlen_t := (others => '0');
+  signal lsu_rdata    : xlen_arr_t(0 to N_LSU-1) := (others => (others => '0'));
+  signal lsu_stall    : std_logic_vector(0 to N_LSU-1) := (others => '0');
+  signal lsu_err      : std_logic_vector(0 to N_LSU-1) := (others => '0');
+
+  signal gcu_flags    : flags_t := FLAGS_ZERO;
+  signal gcu_pc_fetch : xlen_t := (others => '0');
+  signal gcu_pc_exec  : xlen_t := (others => '0');
+  signal gcu_csr      : xlen_t := (others => '0');
+  signal gcu_redirect : std_logic := '0';
+  signal gcu_rep_hold : std_logic := '0';
+  signal gcu_halted   : std_logic := '0';
+  signal gcu_sink_en  : std_logic := '0';
+  signal gcu_sink_idx : rf_idx_t  := (others => '0');
+
+  signal stall_core   : std_logic;
+  signal any_mem_err  : std_logic;
+
+  -- FU Input Muxes
+  signal alu_a_we     : std_logic_vector(0 to 1) := (others => '0');
+  signal alu_a_data   : xlen_arr_t(0 to 1) := (others => (others => '0'));
+  signal alu_m_we     : std_logic_vector(0 to 1) := (others => '0');
+  signal alu_m_data   : xlen_arr_t(0 to 1) := (others => (others => '0'));
+  signal alu_trig_we  : std_logic_vector(0 to 1) := (others => '0');
+  type op4_arr_t is array (0 to 1) of std_logic_vector(3 downto 0);
+  signal alu_trig_op  : op4_arr_t := (others => (others => '0'));
+  signal alu_trig_b   : xlen_arr_t(0 to 1) := (others => (others => '0'));
+
+  signal shf_a_we     : std_logic := '0';
+  signal shf_a_data   : xlen_t := (others => '0');
+  signal shf_c_we     : std_logic := '0';
+  signal shf_c_data   : xlen_t := (others => '0');
+  signal shf_trig_we  : std_logic := '0';
+  signal shf_trig_op  : std_logic_vector(3 downto 0) := (others => '0');
+  signal shf_trig_b   : xlen_t := (others => '0');
+
+  signal mul_a_we     : std_logic := '0';
+  signal mul_a_data   : xlen_t := (others => '0');
+  signal mul_trig_we  : std_logic := '0';
+  signal mul_trig_op  : std_logic_vector(3 downto 0) := (others => '0');
+  signal mul_trig_b   : xlen_t := (others => '0');
+
+  signal lsu_addr_we  : std_logic_vector(0 to 1) := (others => '0');
+  signal lsu_addr_d   : xlen_arr_t(0 to 1) := (others => (others => '0'));
+  signal lsu_wdata_we : std_logic_vector(0 to 1) := (others => '0');
+  signal lsu_wdata_d  : xlen_arr_t(0 to 1) := (others => (others => '0'));
+  signal lsu_trig_we  : std_logic_vector(0 to 1) := (others => '0');
+  signal lsu_trig_op  : op4_arr_t := (others => (others => '0'));
+  signal lsu_trig_off : xlen_arr_t(0 to 1) := (others => (others => '0'));
+
+  signal gcu_a_we     : std_logic := '0';
+  signal gcu_a_data   : xlen_t := (others => '0');
+  signal gcu_trig_we  : std_logic := '0';
+  signal gcu_trig_op  : std_logic_vector(2 downto 0) := (others => '0');
+  signal gcu_trig_b   : xlen_t := (others => '0');
+
+begin
+
+  -- ---------------------------------------------------------------------------
+  -- Stall, Memory Requests, and Debug Outputs
+  -- ---------------------------------------------------------------------------
+  stall_core  <= '1' when (lsu_stall(0) = '1' or (N_LSU > 1 and lsu_stall(1) = '1') or imem_rsp_i.ready = '0') else '0';
+  any_mem_err <= imem_rsp_i.err or lsu_err(0) or lsu_err(1);
+
+  imem_req_o.en   <= '1' when (rst_i = '0' and gcu_halted = '0' and stall_core = '0') else '0';
+  imem_req_o.addr <= gcu_pc_fetch;
+
+  active_inst <= rep_inst_reg when rep_act_reg = '1' else imem_rsp_i.rdata;
+  bundle_val  <= if_valid_reg and (not gcu_redirect) and (not gcu_halted) and (not stall_core);
+
+  halted_o    <= gcu_halted;
+  dbg_val_o   <= bundle_val;
+  dbg_pc_o    <= gcu_pc_exec;
+  dbg_rf_we_o <= rfw_we(0);
+  dbg_rf_wa_o <= rfw_eff_addr(0);
+  dbg_rf_wd_o <= rfw_data(0);
+  dbg_flags_o <= gcu_flags;
+  dbg_moves_o <= bus_active;
+
+  -- Fetch valid & REPEAT instruction hold register
+  process (clk_i)
+  begin
+    if rising_edge(clk_i) then
+      if rst_i = '1' then
+        if_valid_reg <= '0';
+        rep_act_reg  <= '0';
+        rep_inst_reg <= (others => '0');
+      elsif stall_core = '0' and gcu_halted = '0' then
+        if gcu_redirect = '1' then
+          if_valid_reg <= '0';
+          rep_act_reg  <= '0';
+        else
+          if_valid_reg <= '1';
+          if bundle_val = '1' and unsigned(repeat_f) /= 0 and rep_act_reg = '0' then
+            rep_act_reg  <= '1';
+            rep_inst_reg <= active_inst;
+          elsif rep_act_reg = '1' and gcu_rep_hold = '1' then
+            rep_act_reg <= '0';
+          end if;
+        end if;
+      end if;
+    end if;
+  end process;
+
+  -- ---------------------------------------------------------------------------
+  -- Bundle Header & RF-Index Field Group Decode
+  -- ---------------------------------------------------------------------------
+  fmt_f    <= active_inst(127 downto 126);
+  lane_f   <= active_inst(125 downto 124);
+  repeat_f <= active_inst(123 downto 120);
+  halt_f   <= active_inst(119);
+
+  rfr_ind(0)  <= active_inst(118);
+  rfr_addr(0) <= active_inst(117 downto 112);
+  rfr_ind(1)  <= active_inst(111);
+  rfr_addr(1) <= active_inst(110 downto 105);
+  rfr_ind(2)  <= active_inst(104);
+  rfr_addr(2) <= active_inst(103 downto 98);
+  rfr_ind(3)  <= active_inst(97);
+  rfr_addr(3) <= active_inst(96 downto 91);
+  rfw_ind(0)  <= active_inst(90);
+  rfw_addr(0) <= active_inst(89 downto 84);
+
+  -- ---------------------------------------------------------------------------
+  -- Format-Multiplexed Move Slots & Immediate Decode
+  -- ---------------------------------------------------------------------------
+  process (active_inst, fmt_f)
+    procedure clear_slots is
+    begin
+      for b in 0 to NUM_BUSES-1 loop
+        bus_guard(b)    <= GRD_ALWAYS;
+        bus_src_sock(b) <= SRC_NONE;
+        bus_dst_code(b) <= 0;
+      end loop;
+    end procedure;
+  begin
+    clear_slots;
+    imm_val <= (others => '0');
+
+    case fmt_f is
+      when FMT_6BUS_IMM21 =>
+        -- BUS0 [83:73] (G3+S3+D5)
+        bus_guard(0)    <= active_inst(83 downto 81);
+        bus_src_sock(0) <= BUS_SRC_MAP(0, to_integer(unsigned(active_inst(80 downto 78))));
+        bus_dst_code(0) <= to_integer(unsigned(active_inst(77 downto 73)));
+        -- BUS1 [72:62]
+        bus_guard(1)    <= active_inst(72 downto 70);
+        bus_src_sock(1) <= BUS_SRC_MAP(1, to_integer(unsigned(active_inst(69 downto 67))));
+        bus_dst_code(1) <= to_integer(unsigned(active_inst(66 downto 62)));
+        -- BUS2 [61:51]
+        bus_guard(2)    <= active_inst(61 downto 59);
+        bus_src_sock(2) <= BUS_SRC_MAP(2, to_integer(unsigned(active_inst(58 downto 56))));
+        bus_dst_code(2) <= to_integer(unsigned(active_inst(55 downto 51)));
+        -- BUS3 [50:41] (G3+S3+D4)
+        bus_guard(3)    <= active_inst(50 downto 48);
+        bus_src_sock(3) <= BUS_SRC_MAP(3, to_integer(unsigned(active_inst(47 downto 45))));
+        bus_dst_code(3) <= to_integer(unsigned(active_inst(44 downto 41)));
+        -- BUS4 [40:31]
+        bus_guard(4)    <= active_inst(40 downto 38);
+        bus_src_sock(4) <= BUS_SRC_MAP(4, to_integer(unsigned(active_inst(37 downto 35))));
+        bus_dst_code(4) <= to_integer(unsigned(active_inst(34 downto 31)));
+        -- BUS6 [30:21]
+        bus_guard(6)    <= active_inst(30 downto 28);
+        bus_src_sock(6) <= BUS_SRC_MAP(6, to_integer(unsigned(active_inst(27 downto 25))));
+        bus_dst_code(6) <= to_integer(unsigned(active_inst(24 downto 21)));
+        -- IMM [20:0] sign-extended
+        imm_val <= std_logic_vector(resize(signed(active_inst(20 downto 0)), XLEN));
+
+      when FMT_8BUS_FULL =>
+        bus_guard(0)    <= active_inst(83 downto 81);
+        bus_src_sock(0) <= BUS_SRC_MAP(0, to_integer(unsigned(active_inst(80 downto 78))));
+        bus_dst_code(0) <= to_integer(unsigned(active_inst(77 downto 73)));
+
+        bus_guard(1)    <= active_inst(72 downto 70);
+        bus_src_sock(1) <= BUS_SRC_MAP(1, to_integer(unsigned(active_inst(69 downto 67))));
+        bus_dst_code(1) <= to_integer(unsigned(active_inst(66 downto 62)));
+
+        bus_guard(2)    <= active_inst(61 downto 59);
+        bus_src_sock(2) <= BUS_SRC_MAP(2, to_integer(unsigned(active_inst(58 downto 56))));
+        bus_dst_code(2) <= to_integer(unsigned(active_inst(55 downto 51)));
+
+        bus_guard(3)    <= active_inst(50 downto 48);
+        bus_src_sock(3) <= BUS_SRC_MAP(3, to_integer(unsigned(active_inst(47 downto 45))));
+        bus_dst_code(3) <= to_integer(unsigned(active_inst(44 downto 41)));
+
+        bus_guard(4)    <= active_inst(40 downto 38);
+        bus_src_sock(4) <= BUS_SRC_MAP(4, to_integer(unsigned(active_inst(37 downto 35))));
+        bus_dst_code(4) <= to_integer(unsigned(active_inst(34 downto 31)));
+
+        bus_guard(5)    <= active_inst(30 downto 28);
+        bus_src_sock(5) <= BUS_SRC_MAP(5, to_integer(unsigned(active_inst(27 downto 25))));
+        bus_dst_code(5) <= to_integer(unsigned(active_inst(24 downto 21)));
+
+        bus_guard(6)    <= active_inst(20 downto 18);
+        bus_src_sock(6) <= BUS_SRC_MAP(6, to_integer(unsigned(active_inst(17 downto 15))));
+        bus_dst_code(6) <= to_integer(unsigned(active_inst(14 downto 11)));
+
+        bus_guard(7)    <= active_inst(10 downto 8);
+        bus_src_sock(7) <= BUS_SRC_MAP(7, to_integer(unsigned(active_inst(7 downto 5))));
+        bus_dst_code(7) <= to_integer(unsigned(active_inst(4 downto 2)));
+
+        -- FMT = 01 inline constant LUT: 00->0, 01->1, 10->4, 11->-1
+        case active_inst(1 downto 0) is
+          when "00"   => imm_val <= (others => '0');
+          when "01"   => imm_val <= std_logic_vector(to_unsigned(1, XLEN));
+          when "10"   => imm_val <= std_logic_vector(to_unsigned(4, XLEN));
+          when others => imm_val <= (others => '1');
+        end case;
+
+      when FMT_5BUS_IMM32 =>
+        bus_guard(0)    <= active_inst(83 downto 81);
+        bus_src_sock(0) <= BUS_SRC_MAP(0, to_integer(unsigned(active_inst(80 downto 78))));
+        bus_dst_code(0) <= to_integer(unsigned(active_inst(77 downto 73)));
+
+        bus_guard(1)    <= active_inst(72 downto 70);
+        bus_src_sock(1) <= BUS_SRC_MAP(1, to_integer(unsigned(active_inst(69 downto 67))));
+        bus_dst_code(1) <= to_integer(unsigned(active_inst(66 downto 62)));
+
+        bus_guard(4)    <= active_inst(61 downto 59);
+        bus_src_sock(4) <= BUS_SRC_MAP(4, to_integer(unsigned(active_inst(58 downto 56))));
+        bus_dst_code(4) <= to_integer(unsigned(active_inst(55 downto 52)));
+
+        bus_guard(6)    <= active_inst(51 downto 49);
+        bus_src_sock(6) <= BUS_SRC_MAP(6, to_integer(unsigned(active_inst(48 downto 46))));
+        bus_dst_code(6) <= to_integer(unsigned(active_inst(45 downto 42)));
+
+        -- Reclaimed [41:32] for BUS5 (LSU1)
+        bus_guard(5)    <= active_inst(41 downto 39);
+        bus_src_sock(5) <= BUS_SRC_MAP(5, to_integer(unsigned(active_inst(38 downto 36))));
+        bus_dst_code(5) <= to_integer(unsigned(active_inst(35 downto 32)));
+
+        imm_val <= std_logic_vector(resize(signed(active_inst(31 downto 0)), XLEN));
+
+      when others =>
+        null;
+    end case;
+  end process;
+
+  -- ---------------------------------------------------------------------------
+  -- Parameterized Transport-Bus Source Muxes & Guard Evaluation
+  -- ---------------------------------------------------------------------------
+  gen_bus_src : for b in 0 to NUM_BUSES-1 generate
+    process (bundle_val, bus_guard(b), bus_src_sock(b), bus_dst_code(b), gcu_flags,
+             imm_val, rfr_data, alu_res, shift_res, mul_res, lsu_rdata, gcu_pc_exec, gcu_csr)
+    begin
+      if G_BUS_SRC_MASK(b) = '1' and G_BUS_DST_MASK(b) = '1' and
+         bundle_val = '1' and bus_src_sock(b) /= SRC_NONE and bus_dst_code(b) /= 0 and
+         eval_guard(bus_guard(b), gcu_flags) then
+        bus_active(b) <= '1';
+      else
+        bus_active(b) <= '0';
+      end if;
+
+      case bus_src_sock(b) is
+        when SRC_IMM        => bus_data(b) <= imm_val;
+        when SRC_RFR0       => bus_data(b) <= rfr_data(0);
+        when SRC_RFR1       => bus_data(b) <= rfr_data(1);
+        when SRC_RFR2       => bus_data(b) <= rfr_data(2);
+        when SRC_RFR3       => bus_data(b) <= rfr_data(3);
+        when SRC_ALU0_RES   => bus_data(b) <= alu_res(0);
+        when SRC_ALU1_RES   =>
+          if N_ALU_SWAR > 1 then bus_data(b) <= alu_res(1); else bus_data(b) <= (others => '0'); end if;
+        when SRC_SHIFT0_RES => bus_data(b) <= shift_res;
+        when SRC_MUL0_RES   => bus_data(b) <= mul_res;
+        when SRC_LSU0_RDATA => bus_data(b) <= lsu_rdata(0);
+        when SRC_LSU1_RDATA =>
+          if N_LSU > 1 then bus_data(b) <= lsu_rdata(1); else bus_data(b) <= (others => '0'); end if;
+        when SRC_GCU0_PC    => bus_data(b) <= gcu_pc_exec;
+        when SRC_GCU0_CSR   => bus_data(b) <= gcu_csr;
+        when others         => bus_data(b) <= (others => '0');
+      end case;
+    end process;
+  end generate gen_bus_src;
+
+  -- ---------------------------------------------------------------------------
+  -- Destination Socket Routing (Per-Bus Local DST Maps)
+  -- ---------------------------------------------------------------------------
+  process (bus_active, bus_dst_code, bus_data)
+  begin
+    rfw_we(0)      <= '0';
+    rfw_data(0)    <= (others => '0');
+    rf_ind_we      <= '0';
+    rf_ind_wdata   <= (others => '0');
+
+    alu_a_we       <= (others => '0');
+    alu_a_data     <= (others => (others => '0'));
+    alu_m_we       <= (others => '0');
+    alu_m_data     <= (others => (others => '0'));
+    alu_trig_we    <= (others => '0');
+    alu_trig_op    <= (others => (others => '0'));
+    alu_trig_b     <= (others => (others => '0'));
+
+    shf_a_we       <= '0';
+    shf_a_data     <= (others => '0');
+    shf_c_we       <= '0';
+    shf_c_data     <= (others => '0');
+    shf_trig_we    <= '0';
+    shf_trig_op    <= (others => '0');
+    shf_trig_b     <= (others => '0');
+
+    mul_a_we       <= '0';
+    mul_a_data     <= (others => '0');
+    mul_trig_we    <= '0';
+    mul_trig_op    <= (others => '0');
+    mul_trig_b     <= (others => '0');
+
+    lsu_addr_we    <= (others => '0');
+    lsu_addr_d     <= (others => (others => '0'));
+    lsu_wdata_we   <= (others => '0');
+    lsu_wdata_d    <= (others => (others => '0'));
+    lsu_trig_we    <= (others => '0');
+    lsu_trig_op    <= (others => (others => '0'));
+    lsu_trig_off   <= (others => (others => '0'));
+
+    gcu_a_we       <= '0';
+    gcu_a_data     <= (others => '0');
+    gcu_trig_we    <= '0';
+    gcu_trig_op    <= (others => '0');
+    gcu_trig_b     <= (others => '0');
+
+    -- BUS0: RFW0, RF_IND, ALU0, ALU1.A, LSU0.ADDR, GCU0.A
+    if bus_active(0) = '1' then
+      case bus_dst_code(0) is
+        when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(0);
+        when 2 => rf_ind_we <= '1'; rf_ind_wdata <= bus_data(0);
+        when 3 => alu_a_we(0) <= '1'; alu_a_data(0) <= bus_data(0);
+        when 4 => alu_m_we(0) <= '1'; alu_m_data(0) <= bus_data(0);
+        when 5 to 18 =>
+          alu_trig_we(0) <= '1';
+          alu_trig_op(0) <= std_logic_vector(to_unsigned(bus_dst_code(0) - 5, 4));
+          alu_trig_b(0)  <= bus_data(0);
+        when 19 => alu_a_we(1) <= '1'; alu_a_data(1) <= bus_data(0);
+        when 20 => lsu_addr_we(0) <= '1'; lsu_addr_d(0) <= bus_data(0);
+        when 21 => gcu_a_we <= '1'; gcu_a_data <= bus_data(0);
+        when others => null;
+      end case;
+    end if;
+
+    -- BUS1: RFW0, RF_IND, ALU1, ALU0.A, SHIFT0.A, LSU1.ADDR
+    if bus_active(1) = '1' then
+      case bus_dst_code(1) is
+        when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(1);
+        when 2 => rf_ind_we <= '1'; rf_ind_wdata <= bus_data(1);
+        when 3 => alu_a_we(1) <= '1'; alu_a_data(1) <= bus_data(1);
+        when 4 => alu_m_we(1) <= '1'; alu_m_data(1) <= bus_data(1);
+        when 5 to 18 =>
+          alu_trig_we(1) <= '1';
+          alu_trig_op(1) <= std_logic_vector(to_unsigned(bus_dst_code(1) - 5, 4));
+          alu_trig_b(1)  <= bus_data(1);
+        when 19 => alu_a_we(0) <= '1'; alu_a_data(0) <= bus_data(1);
+        when 20 => shf_a_we <= '1'; shf_a_data <= bus_data(1);
+        when 21 => lsu_addr_we(1) <= '1'; lsu_addr_d(1) <= bus_data(1);
+        when others => null;
+      end case;
+    end if;
+
+    -- BUS2: RFW0, RF_IND, SHIFT0, ALU0.A, ALU1.A
+    if bus_active(2) = '1' then
+      case bus_dst_code(2) is
+        when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(2);
+        when 2 => rf_ind_we <= '1'; rf_ind_wdata <= bus_data(2);
+        when 3 => shf_a_we <= '1'; shf_a_data <= bus_data(2);
+        when 4 => shf_c_we <= '1'; shf_c_data <= bus_data(2);
+        when 5 to 19 =>
+          shf_trig_we <= '1';
+          shf_trig_op <= std_logic_vector(to_unsigned(bus_dst_code(2) - 5, 4));
+          shf_trig_b  <= bus_data(2);
+        when 20 => alu_a_we(0) <= '1'; alu_a_data(0) <= bus_data(2);
+        when 21 => alu_a_we(1) <= '1'; alu_a_data(1) <= bus_data(2);
+        when others => null;
+      end case;
+    end if;
+
+    -- BUS3: RFW0, RF_IND, MUL0 (4..13 = MUL..REMU)
+    if bus_active(3) = '1' then
+      case bus_dst_code(3) is
+        when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(3);
+        when 2 => rf_ind_we <= '1'; rf_ind_wdata <= bus_data(3);
+        when 3 => mul_a_we <= '1'; mul_a_data <= bus_data(3);
+        when 4 to 13 =>
+          mul_trig_we <= '1';
+          mul_trig_op <= std_logic_vector(to_unsigned(bus_dst_code(3) - 4, 4));
+          mul_trig_b  <= bus_data(3);
+        when others => null;
+      end case;
+    end if;
+
+    -- BUS4: RFW0, LSU0
+    if bus_active(4) = '1' then
+      case bus_dst_code(4) is
+        when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(4);
+        when 2 => lsu_addr_we(0) <= '1'; lsu_addr_d(0) <= bus_data(4);
+        when 3 => lsu_wdata_we(0) <= '1'; lsu_wdata_d(0) <= bus_data(4);
+        when 4 to 13 =>
+          lsu_trig_we(0)  <= '1';
+          lsu_trig_op(0)  <= std_logic_vector(to_unsigned(bus_dst_code(4) - 4, 4));
+          lsu_trig_off(0) <= bus_data(4);
+        when others => null;
+      end case;
+    end if;
+
+    -- BUS5: RFW0, LSU1
+    if bus_active(5) = '1' then
+      case bus_dst_code(5) is
+        when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(5);
+        when 2 => lsu_addr_we(1) <= '1'; lsu_addr_d(1) <= bus_data(5);
+        when 3 => lsu_wdata_we(1) <= '1'; lsu_wdata_d(1) <= bus_data(5);
+        when 4 to 13 =>
+          lsu_trig_we(1)  <= '1';
+          lsu_trig_op(1)  <= std_logic_vector(to_unsigned(bus_dst_code(5) - 4, 4));
+          lsu_trig_off(1) <= bus_data(5);
+        when others => null;
+      end case;
+    end if;
+
+    -- BUS6: RFW0, RF_IND, GCU0
+    if bus_active(6) = '1' then
+      case bus_dst_code(6) is
+        when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(6);
+        when 2 => rf_ind_we <= '1'; rf_ind_wdata <= bus_data(6);
+        when 3 => gcu_a_we <= '1'; gcu_a_data <= bus_data(6);
+        when 4 to 9 =>
+          gcu_trig_we <= '1';
+          gcu_trig_op <= std_logic_vector(to_unsigned(bus_dst_code(6) - 4, 3));
+          gcu_trig_b  <= bus_data(6);
+        when others => null;
+      end case;
+    end if;
+
+    -- BUS7: RFW0, RF_IND, ALU0.A, ALU1.A, SHIFT0.A, MUL0.A, LSU0.WDATA
+    if bus_active(7) = '1' then
+      case bus_dst_code(7) is
+        when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(7);
+        when 2 => rf_ind_we <= '1'; rf_ind_wdata <= bus_data(7);
+        when 3 => alu_a_we(0) <= '1'; alu_a_data(0) <= bus_data(7);
+        when 4 => alu_a_we(1) <= '1'; alu_a_data(1) <= bus_data(7);
+        when 5 => shf_a_we <= '1'; shf_a_data <= bus_data(7);
+        when 6 => mul_a_we <= '1'; mul_a_data <= bus_data(7);
+        when 7 => lsu_wdata_we(0) <= '1'; lsu_wdata_d(0) <= bus_data(7);
+        when others => null;
+      end case;
+    end if;
+  end process;
+
+  -- ---------------------------------------------------------------------------
+  -- Submodule Instantiations (Zero Hardware when Disabled via Generate)
+  -- ---------------------------------------------------------------------------
+  u_rf : entity work.rf_shared
+    generic map (
+      G_INDIRECT_EN => G_RF_INDIRECT_EN
+    )
+    port map (
+      clk_i       => clk_i,
+      rst_i       => rst_i,
+      ind_we_i    => rf_ind_we,
+      ind_wdata_i => rf_ind_wdata,
+      sink_en_i   => gcu_sink_en,
+      sink_idx_i  => gcu_sink_idx,
+      raddr_i     => rfr_addr,
+      rind_i      => rfr_ind,
+      rdata_o     => rfr_data,
+      we_i        => rfw_we,
+      waddr_i     => rfw_addr,
+      wind_i      => rfw_ind,
+      wdata_i     => rfw_data,
+      eff_waddr_o => rfw_eff_addr
+    );
+
+  gen_alu : for i in 0 to N_ALU_SWAR-1 generate
+    u_alu : entity work.fu_alu_swar
+      generic map (
+        G_SWAR_NIBBLE_EN => G_SWAR_NIBBLE_EN
+      )
+      port map (
+        clk_i      => clk_i,
+        rst_i      => rst_i,
+        a_we_i     => alu_a_we(i),
+        a_data_i   => alu_a_data(i),
+        m_we_i     => alu_m_we(i),
+        m_data_i   => alu_m_data(i),
+        trig_we_i  => alu_trig_we(i),
+        trig_op_i  => alu_trig_op(i),
+        trig_b_i   => alu_trig_b(i),
+        lane_i     => lane_f,
+        res_o      => alu_res(i),
+        flags_we_o => alu_fwe(i),
+        flag_z_o   => alu_fz(i),
+        flag_c_o   => alu_fc(i),
+        flag_any_o => alu_fany(i),
+        flag_all_o => alu_fall(i)
+      );
+  end generate gen_alu;
+
+  gen_shift : if N_SHIFT_PERM > 0 generate
+    u_shift : entity work.fu_shift_perm
+      port map (
+        clk_i     => clk_i,
+        rst_i     => rst_i,
+        a_we_i    => shf_a_we,
+        a_data_i  => shf_a_data,
+        c_we_i    => shf_c_we,
+        c_data_i  => shf_c_data,
+        trig_we_i => shf_trig_we,
+        trig_op_i => shf_trig_op,
+        trig_b_i  => shf_trig_b,
+        lane_i    => lane_f,
+        res_o     => shift_res
+      );
+  end generate gen_shift;
+
+  gen_mul : if N_MUL_DIV > 0 generate
+    u_mul : entity work.fu_mul_div
+      generic map (
+        G_DIV_EN => G_FU_DIV_EN
+      )
+      port map (
+        clk_i     => clk_i,
+        rst_i     => rst_i,
+        a_we_i    => mul_a_we,
+        a_data_i  => mul_a_data,
+        trig_we_i => mul_trig_we,
+        trig_op_i => mul_trig_op,
+        trig_b_i  => mul_trig_b,
+        res_o     => mul_res
+      );
+  end generate gen_mul;
+
+  gen_lsu : for i in 0 to N_LSU-1 generate
+    u_lsu : entity work.fu_lsu
+      port map (
+        clk_i      => clk_i,
+        rst_i      => rst_i,
+        addr_we_i  => lsu_addr_we(i),
+        addr_i     => lsu_addr_d(i),
+        wdata_we_i => lsu_wdata_we(i),
+        wdata_i    => lsu_wdata_d(i),
+        trig_we_i  => lsu_trig_we(i),
+        trig_op_i  => lsu_trig_op(i),
+        trig_off_i => lsu_trig_off(i),
+        rdata_o    => lsu_rdata(i),
+        dmem_req_o => dmem_req_o(i),
+        dmem_rsp_i => dmem_rsp_i(i),
+        stall_o    => lsu_stall(i),
+        err_o      => lsu_err(i)
+      );
+  end generate gen_lsu;
+
+  gen_gcu : if N_GCU > 0 generate
+    u_gcu : entity work.fu_gcu
+      generic map (
+        G_DIV_EN         => G_FU_DIV_EN,
+        G_RF_INDIRECT_EN => G_RF_INDIRECT_EN,
+        G_SWAR_NIBBLE_EN => G_SWAR_NIBBLE_EN
+      )
+      port map (
+        clk_i        => clk_i,
+        rst_i        => rst_i,
+        stall_i      => stall_core,
+        a_we_i       => gcu_a_we,
+        a_data_i     => gcu_a_data,
+        trig_we_i    => gcu_trig_we,
+        trig_op_i    => gcu_trig_op,
+        trig_b_i     => gcu_trig_b,
+        bundle_val_i => bundle_val,
+        repeat_i     => repeat_f,
+        halt_i       => halt_f,
+        alu_fwe_i    => alu_fwe,
+        alu_fz_i     => alu_fz,
+        alu_fc_i     => alu_fc,
+        alu_fany_i   => alu_fany,
+        alu_fall_i   => alu_fall,
+        lsu_wcoll_i  => lsu_wcoll_i,
+        mem_err_i    => any_mem_err,
+        event_i      => event_i,
+        flags_o      => gcu_flags,
+        pc_fetch_o   => gcu_pc_fetch,
+        pc_exec_o    => gcu_pc_exec,
+        csr_rdata_o  => gcu_csr,
+        redirect_o   => gcu_redirect,
+        rep_hold_o   => gcu_rep_hold,
+        halted_o     => gcu_halted,
+        rf_sink_en_o => gcu_sink_en,
+        rf_sink_idx_o=> gcu_sink_idx
+      );
+  end generate gen_gcu;
+
+  -- v1+ Exception/Commit-Squash Hook:
+  -- Future v1+ MMU/page-fault support will insert a 1-cycle commit/squash gate
+  -- on rfw_we and dmem_req_o.we when any_mem_err = '1' and expose FU registers
+  -- via GCU CSR context window (0x40..0x5F).
+
+end architecture rtl;

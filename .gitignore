@@ -1,0 +1,12 @@
+build/
+*.ghw
+*.vcd
+work-obj08.cf
+__pycache__/
+*.pyc
+.design-tutor/progress.md
+.design-tutor/answer-keys/
+.design-tutor/tmp/
+*.key
+*.pem
+.env

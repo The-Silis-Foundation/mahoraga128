@@ -1,0 +1,713 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""
+Mahoraga v0 - Cycle-Accurate Python Golden Reference Simulator
+Matches the exact registered FU & pipeline latency contract of mahoraga_core.vhd.
+"""
+from __future__ import annotations
+import argparse
+import sys
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "asm"))
+from mahoraga_asm import (
+    ALU_OPS, BUS_DST_MAP, BUS_SRC_MAP, GCU_OPS, LSU_OPS, MUL_OPS, SHIFT_OPS
+)
+
+XLEN = 32
+MASK32 = 0xFFFFFFFF
+
+
+def sext(val: int, bits: int) -> int:
+    sign_bit = 1 << (bits - 1)
+    val &= (1 << bits) - 1
+    return (val - (1 << bits)) if (val & sign_bit) else val
+
+
+def s32(val: int) -> int:
+    return sext(val, 32)
+
+
+def u32(val: int) -> int:
+    return val & MASK32
+
+
+def eval_alu_lane(w: int, a: int, b: int, m: int, opc: str) -> Tuple[int, int, int]:
+    mask = (1 << w) - 1
+    ua = a & mask
+    ub = b & mask
+    um = m & mask
+    sa = sext(ua, w)
+    sb = sext(ub, w)
+    max_s = (1 << (w - 1)) - 1
+    min_s = -(1 << (w - 1))
+    carry = 0
+    res = 0
+
+    if opc == "ADD":
+        s = ua + ub
+        res = s & mask
+        carry = (s >> w) & 1
+    elif opc == "SUB":
+        d = ua - ub
+        res = d & mask
+        carry = 0 if d < 0 else 1
+    elif opc == "ADD_SAT":
+        s = sa + sb
+        if s > max_s:
+            res, carry = max_s & mask, 1
+        elif s < min_s:
+            res, carry = min_s & mask, 1
+        else:
+            res = s & mask
+    elif opc == "SUB_SAT":
+        d = sa - sb
+        if d > max_s:
+            res, carry = max_s & mask, 1
+        elif d < min_s:
+            res, carry = min_s & mask, 1
+        else:
+            res = d & mask
+    elif opc == "MIN":
+        res = (sa if sa < sb else sb) & mask
+    elif opc == "MAX":
+        res = (sa if sa > sb else sb) & mask
+    elif opc == "AND":
+        res = ua & ub
+    elif opc == "OR":
+        res = ua | ub
+    elif opc == "XOR":
+        res = ua ^ ub
+    elif opc == "NOT":
+        res = (~ub) & mask
+    elif opc == "CMP_EQ":
+        res = mask if ua == ub else 0
+    elif opc == "CMP_LTU":
+        res = mask if ua < ub else 0
+    elif opc == "CMP_LTS":
+        res = mask if sa < sb else 0
+    elif opc == "SELECT_MASK":
+        res = (ua & um) | (ub & (~um & mask))
+
+    nz = 1 if res != 0 else 0
+    return res, carry, nz
+
+
+class MahoragaGoldenSim:
+    def __init__(self, imem_words: List[int], imem_depth: int = 1024, dmem_depth: int = 4096):
+        self.imem = list(imem_words) + [0] * max(0, imem_depth - len(imem_words))
+        self.dmem = [0] * dmem_depth  # 32-bit words
+
+        # Pipeline & GCU state
+        self.if_valid = 0
+        self.imem_rdata = 0
+        self.rep_act = 0
+        self.rep_inst = 0
+        self.rep_cnt = 0
+        self.pc_fetch = 0
+        self.pc_exec = 0
+        self.link_reg = 0
+        self.tbl_base = 0
+        self.tbl_stride = 4
+        self.gcu_a = 0
+        self.gcu_csr = 0
+        self.gcu_redirect = 0
+        self.halted = 0
+        self.wcoll_reg = 0
+        self.wcoll_sticky = 0
+        self.err_sticky = 0
+        self.rf_sink_en = 0
+        self.rf_sink_idx = 0
+        self.flags = {"z": 0, "c": 0, "any": 0, "all": 0, "ev": 0}
+
+        # Shared RF (64 x 32)
+        self.rf = [0] * 64
+        self.rf_ind_vec = 0  # 25-bit packed: [4:0]=RFW0, [9:5]=RFR0..[24:20]=RFR3
+
+        # 2x ALU_SWAR
+        self.alu = [
+            {"a": 0, "b": 0, "m": 0, "opc": "ADD", "lane": 0, "trig": 0, "res": 0,
+             "fwe": 0, "fz": 0, "fc": 0, "fany": 0, "fall": 0}
+            for _ in range(2)
+        ]
+
+        # 1x SHIFT_PERM
+        self.shf = {"a": 0, "b": 0, "c": 0, "opc": "SLL", "lane": 0, "trig": 0, "res": 0}
+
+        # 1x MUL_DIV
+        self.mul = {"a": 0, "b": 0, "opc": "MUL", "trig": 0, "acc": 0, "res": 0}
+
+        # 2x LSU
+        self.lsu = [
+            {"base": 0, "wdata": 0, "off": 0, "opc": "LD_W", "req_pend": 0,
+             "rsp_pend": 0, "rsp_opc": "LD_W", "rsp_boff": 0, "rdata": 0, "dmem_rdata": 0}
+            for _ in range(2)
+        ]
+
+        # Reverse DST maps
+        self.rev_dst = []
+        for b in range(8):
+            self.rev_dst.append({v: k for k, v in BUS_DST_MAP[b].items()})
+
+    def eval_guard(self, g: int) -> bool:
+        if g == 0:
+            return True
+        if g == 1:
+            return self.flags["z"] == 1
+        if g == 2:
+            return self.flags["z"] == 0
+        if g == 3:
+            return self.flags["c"] == 1
+        if g == 4:
+            return self.flags["c"] == 0
+        if g == 5:
+            return self.flags["any"] == 1
+        if g == 6:
+            return self.flags["all"] == 1
+        if g == 7:
+            return self.flags["ev"] == 1
+        return False
+
+    def decode_bundle(self, inst: int):
+        fmt = (inst >> 126) & 0x3
+        lane = (inst >> 124) & 0x3
+        repeat = (inst >> 120) & 0xF
+        halt = (inst >> 119) & 0x1
+
+        rfr = []
+        for p in range(4):
+            field = (inst >> (112 - p * 7)) & 0x7F
+            rfr.append(((field >> 6) & 1, field & 0x3F))
+        wfield = (inst >> 84) & 0x7F
+        rfw = ((wfield >> 6) & 1, wfield & 0x3F)
+
+        slots: Dict[int, Tuple[int, str, str]] = {}
+        imm = 0
+
+        def dec_slot(b: int, raw: int, dbits: int):
+            g = (raw >> (3 + dbits)) & 0x7
+            s = (raw >> dbits) & 0x7
+            d = raw & ((1 << dbits) - 1)
+            s_name = BUS_SRC_MAP[b][s]
+            d_name = self.rev_dst[b].get(d, "NONE")
+            slots[b] = (g, s_name, d_name)
+
+        if fmt == 0:
+            dec_slot(0, (inst >> 73) & 0x7FF, 5)
+            dec_slot(1, (inst >> 62) & 0x7FF, 5)
+            dec_slot(2, (inst >> 51) & 0x7FF, 5)
+            dec_slot(3, (inst >> 41) & 0x3FF, 4)
+            dec_slot(4, (inst >> 31) & 0x3FF, 4)
+            dec_slot(6, (inst >> 21) & 0x3FF, 4)
+            imm = u32(sext(inst & ((1 << 21) - 1), 21))
+        elif fmt == 1:
+            dec_slot(0, (inst >> 73) & 0x7FF, 5)
+            dec_slot(1, (inst >> 62) & 0x7FF, 5)
+            dec_slot(2, (inst >> 51) & 0x7FF, 5)
+            dec_slot(3, (inst >> 41) & 0x3FF, 4)
+            dec_slot(4, (inst >> 31) & 0x3FF, 4)
+            dec_slot(5, (inst >> 21) & 0x3FF, 4)
+            dec_slot(6, (inst >> 11) & 0x3FF, 4)
+            dec_slot(7, (inst >> 2) & 0x1FF, 3)
+            imm = (0, 1, 4, 0xFFFFFFFF)[inst & 0x3]
+        elif fmt == 2:
+            dec_slot(0, (inst >> 73) & 0x7FF, 5)
+            dec_slot(1, (inst >> 62) & 0x7FF, 5)
+            dec_slot(4, (inst >> 52) & 0x3FF, 4)
+            dec_slot(6, (inst >> 42) & 0x3FF, 4)
+            dec_slot(5, (inst >> 32) & 0x3FF, 4)
+            imm = u32(inst & 0xFFFFFFFF)
+
+        return fmt, lane, repeat, halt, rfr, rfw, slots, imm
+
+    def compute_lsu_req(self, p: int) -> Tuple[int, int, int, int, int]:
+        l = self.lsu[p]
+        if l["req_pend"] == 0:
+            return 0, 0, 0, 0, 0
+        eff = u32(l["base"] + l["off"])
+        boff = eff & 0x3
+        opc = l["opc"]
+        is_st = opc in ("ST_B", "ST_H", "ST_W", "ST_D")
+        if not is_st:
+            return 1, 0, 0, eff, 0
+        wstrb = 0
+        wdata = 0
+        if opc == "ST_B":
+            wstrb = 1 << boff
+            wdata = (l["wdata"] & 0xFF) << (boff * 8)
+        elif opc == "ST_H":
+            wstrb = 0x3 << boff
+            wdata = (l["wdata"] & 0xFFFF) << (boff * 8)
+        else:
+            wstrb = 0xF
+            wdata = l["wdata"]
+        return 1, 1, wstrb & 0xF, eff, u32(wdata)
+
+    def step(self, cycle: int) -> str:
+        # 1. Combinational state during this cycle
+        active_inst = self.rep_inst if self.rep_act else self.imem_rdata
+        bundle_val = 1 if (self.if_valid and not self.gcu_redirect and not self.halted) else 0
+        fmt, lane, repeat, halt, rfr, rfw, slots, imm = self.decode_bundle(active_inst)
+
+        # Combinational RF reads (packed 5-bit-per-port offsets + CSR_RF_SINK)
+        rfr_vals = []
+        for p, (ind, idx) in enumerate(rfr):
+            port_off = (self.rf_ind_vec >> ((p + 1) * 5)) & 0x1F
+            eff = (idx + port_off) & 0x3F if ind else idx
+            if self.rf_sink_en and eff == self.rf_sink_idx:
+                rfr_vals.append(0)
+            else:
+                rfr_vals.append(self.rf[eff])
+
+        # Evaluate bus moves
+        bus_active = 0
+        rfw_we = 0
+        rfw_data = 0
+        rfw_off = self.rf_ind_vec & 0x1F
+        rfw_eff = (rfw[1] + rfw_off) & 0x3F if rfw[0] else rfw[1]
+        rf_ind_we, rf_ind_wdata = 0, 0
+
+        alu_a_we = [0, 0]
+        alu_a_d = [0, 0]
+        alu_m_we = [0, 0]
+        alu_m_d = [0, 0]
+        alu_t_we = [0, 0]
+        alu_t_op = ["ADD", "ADD"]
+        alu_t_b = [0, 0]
+
+        shf_a_we, shf_a_d = 0, 0
+        shf_c_we, shf_c_d = 0, 0
+        shf_t_we, shf_t_op, shf_t_b = 0, "SLL", 0
+
+        mul_a_we, mul_a_d = 0, 0
+        mul_t_we, mul_t_op, mul_t_b = 0, "MUL", 0
+
+        lsu_a_we = [0, 0]
+        lsu_a_d = [0, 0]
+        lsu_w_we = [0, 0]
+        lsu_w_d = [0, 0]
+        lsu_t_we = [0, 0]
+        lsu_t_op = ["LD_W", "LD_W"]
+        lsu_t_off = [0, 0]
+
+        gcu_a_we, gcu_a_d = 0, 0
+        gcu_t_we, gcu_t_op, gcu_t_b = 0, "JUMP", 0
+
+        src_vals = {
+            "NONE": 0, "IMM": imm,
+            "RFR0": rfr_vals[0], "RFR1": rfr_vals[1], "RFR2": rfr_vals[2], "RFR3": rfr_vals[3],
+            "ALU0.RES": self.alu[0]["res"], "ALU1.RES": self.alu[1]["res"],
+            "SHIFT0.RES": self.shf["res"], "MUL0.RES": self.mul["res"],
+            "LSU0.RDATA": self.lsu[0]["rdata"], "LSU1.RDATA": self.lsu[1]["rdata"],
+            "GCU0.PC": self.pc_exec, "GCU0.CSR": self.gcu_csr,
+        }
+
+        for b, (g, s_name, d_name) in slots.items():
+            if bundle_val and s_name != "NONE" and d_name != "NONE" and self.eval_guard(g):
+                bus_active |= (1 << b)
+                val = src_vals[s_name]
+                if d_name == "RFW0":
+                    rfw_we, rfw_data = 1, val
+                elif d_name == "RF_IND":
+                    rf_ind_we, rf_ind_wdata = 1, val
+                elif d_name == "ALU0.A":
+                    alu_a_we[0], alu_a_d[0] = 1, val
+                elif d_name == "ALU0.M":
+                    alu_m_we[0], alu_m_d[0] = 1, val
+                elif d_name.startswith("ALU0.TRIG_"):
+                    alu_t_we[0], alu_t_op[0], alu_t_b[0] = 1, d_name[10:], val
+                elif d_name == "ALU1.A":
+                    alu_a_we[1], alu_a_d[1] = 1, val
+                elif d_name == "ALU1.M":
+                    alu_m_we[1], alu_m_d[1] = 1, val
+                elif d_name.startswith("ALU1.TRIG_"):
+                    alu_t_we[1], alu_t_op[1], alu_t_b[1] = 1, d_name[10:], val
+                elif d_name == "SHIFT0.A":
+                    shf_a_we, shf_a_d = 1, val
+                elif d_name == "SHIFT0.C":
+                    shf_c_we, shf_c_d = 1, val
+                elif d_name.startswith("SHIFT0.TRIG_"):
+                    shf_t_we, shf_t_op, shf_t_b = 1, d_name[12:], val
+                elif d_name == "MUL0.A":
+                    mul_a_we, mul_a_d = 1, val
+                elif d_name.startswith("MUL0.TRIG_"):
+                    mul_t_we, mul_t_op, mul_t_b = 1, d_name[10:], val
+                elif d_name == "LSU0.ADDR":
+                    lsu_a_we[0], lsu_a_d[0] = 1, val
+                elif d_name == "LSU0.WDATA":
+                    lsu_w_we[0], lsu_w_d[0] = 1, val
+                elif d_name.startswith("LSU0.TRIG_"):
+                    lsu_t_we[0], lsu_t_op[0], lsu_t_off[0] = 1, d_name[10:], val
+                elif d_name == "LSU1.ADDR":
+                    lsu_a_we[1], lsu_a_d[1] = 1, val
+                elif d_name == "LSU1.WDATA":
+                    lsu_w_we[1], lsu_w_d[1] = 1, val
+                elif d_name.startswith("LSU1.TRIG_"):
+                    lsu_t_we[1], lsu_t_op[1], lsu_t_off[1] = 1, d_name[10:], val
+                elif d_name == "GCU0.A":
+                    gcu_a_we, gcu_a_d = 1, val
+                elif d_name.startswith("GCU0.TRIG_"):
+                    gcu_t_we, gcu_t_op, gcu_t_b = 1, d_name[10:], val
+
+        req0 = self.compute_lsu_req(0)
+        req1 = self.compute_lsu_req(1)
+
+        flg_str = f"{self.flags['z']}{self.flags['c']}{self.flags['any']}{self.flags['all']}{self.flags['ev']}"
+        trace_line = (
+            f"CYC={cycle} VAL={bundle_val} PC={self.pc_exec:08X} MOVES={bus_active:02X} "
+            f"RFWE={rfw_we} RFWA={rfw_eff:02d} RFWD={rfw_data:08X} FLG={flg_str} "
+            f"MEMWE0={req0[1]} MEMA0={req0[3]:08X} MEMD0={req0[4]:08X} "
+            f"MEMWE1={req1[1]} MEMA1={req1[3]:08X} MEMD1={req1[4]:08X}"
+        )
+
+        # 2. Clock Edge Updates
+        # IMEM sync read
+        if not self.halted:
+            idx = (self.pc_fetch >> 4) % len(self.imem)
+            self.imem_rdata = self.imem[idx]
+
+        # DMEM TDP sync read/write
+        idx0 = (req0[3] >> 2) % len(self.dmem)
+        idx1 = (req1[3] >> 2) % len(self.dmem)
+        if req0[0]:
+            self.lsu[0]["dmem_rdata"] = self.dmem[idx0]
+        if req1[0]:
+            self.lsu[1]["dmem_rdata"] = self.dmem[idx1]
+
+        wcoll_pulse = 0
+        if req1[0] and req1[1]:
+            if req0[0] and req0[1] and idx0 == idx1:
+                wcoll_pulse = 1
+            else:
+                w = self.dmem[idx1]
+                for b in range(4):
+                    if (req1[2] >> b) & 1:
+                        w = (w & ~(0xFF << (b * 8))) | (req1[4] & (0xFF << (b * 8)))
+                self.dmem[idx1] = u32(w)
+
+        if req0[0] and req0[1]:
+            w = self.dmem[idx0]
+            for b in range(4):
+                if (req0[2] >> b) & 1:
+                    w = (w & ~(0xFF << (b * 8))) | (req0[4] & (0xFF << (b * 8)))
+            self.dmem[idx0] = u32(w)
+
+        # RF sync write (with packed 25-bit ind_vec & CSR_RF_SINK drop)
+        if rf_ind_we:
+            self.rf_ind_vec = rf_ind_wdata & 0x1FFFFFF
+        if rfw_we:
+            if not (self.rf_sink_en and rfw_eff == self.rf_sink_idx):
+                self.rf[rfw_eff] = rfw_data
+
+        # ALU_SWAR (snapshot pre-edge fwe for GCU concurrency)
+        alu_fwe_pre = [(a["fwe"], a["fz"], a["fc"], a["fany"], a["fall"]) for a in self.alu]
+        for i in range(2):
+            a = self.alu[i]
+            a["fwe"] = a["trig"]
+            if a["trig"]:
+                if a["lane"] == 0:
+                    res, c, nz = eval_alu_lane(32, a["a"], a["b"], a["m"], a["opc"])
+                    a["res"], a["fc"], a["fany"], a["fall"] = res, c, nz, nz
+                elif a["lane"] == 1:
+                    res, any_f, all_f, c = 0, 0, 1, 0
+                    for k in range(2):
+                        lr, c, nz = eval_alu_lane(16, a["a"] >> (k * 16), a["b"] >> (k * 16), a["m"] >> (k * 16), a["opc"])
+                        res |= lr << (k * 16)
+                        any_f |= nz
+                        all_f &= nz
+                    a["res"], a["fc"], a["fany"], a["fall"] = res, c, any_f, all_f
+                else:
+                    res, any_f, all_f, c = 0, 0, 1, 0
+                    for k in range(4):
+                        lr, c, nz = eval_alu_lane(8, a["a"] >> (k * 8), a["b"] >> (k * 8), a["m"] >> (k * 8), a["opc"])
+                        res |= lr << (k * 8)
+                        any_f |= nz
+                        all_f &= nz
+                    a["res"], a["fc"], a["fany"], a["fall"] = res, c, any_f, all_f
+                a["fz"] = 1 if a["res"] == 0 else 0
+
+            if alu_a_we[i]:
+                a["a"] = alu_a_d[i]
+            if alu_m_we[i]:
+                a["m"] = alu_m_d[i]
+            a["trig"] = alu_t_we[i]
+            if alu_t_we[i]:
+                a["b"], a["opc"], a["lane"] = alu_t_b[i], alu_t_op[i], lane
+
+        # SHIFT_PERM
+        s = self.shf
+        if s["trig"]:
+            oa, ob, oc, opc, sl = s["a"], s["b"], s["c"], s["opc"], s["lane"]
+            res = 0
+            if opc == "SLL":
+                if sl == 1:
+                    sh = ob & 0xF
+                    res = (((oa & 0xFFFF) << sh) & 0xFFFF) | ((((oa >> 16) & 0xFFFF) << sh) & 0xFFFF) << 16
+                elif sl == 2:
+                    sh = ob & 0x7
+                    for k in range(4):
+                        res |= (((oa >> (k * 8)) & 0xFF) << sh & 0xFF) << (k * 8)
+                else:
+                    res = u32(oa << (ob & 0x1F))
+            elif opc == "SRL":
+                if sl == 1:
+                    sh = ob & 0xF
+                    res = ((oa & 0xFFFF) >> sh) | (((oa >> 16) & 0xFFFF) >> sh) << 16
+                elif sl == 2:
+                    sh = ob & 0x7
+                    for k in range(4):
+                        res |= (((oa >> (k * 8)) & 0xFF) >> sh) << (k * 8)
+                else:
+                    res = u32(oa >> (ob & 0x1F))
+            elif opc == "SRA":
+                res = u32(s32(oa) >> (ob & 0x1F))
+            elif opc == "ROL":
+                sh = ob & 0x1F
+                res = u32((oa << sh) | (oa >> (32 - sh))) if sh else oa
+            elif opc == "ROR":
+                sh = ob & 0x1F
+                res = u32((oa >> sh) | (oa << (32 - sh))) if sh else oa
+            elif opc == "BEXT":
+                off, wid = ob & 0x1F, (ob >> 6) & 0x3F
+                res = (oa >> off) & ((1 << wid) - 1)
+            elif opc == "BINS":
+                off, wid = ob & 0x1F, (ob >> 6) & 0x3F
+                m = ((1 << wid) - 1) << off
+                res = u32((oa & ~m) | ((oc << off) & m))
+            elif opc == "PEXT":
+                k = 0
+                for bit in range(32):
+                    if (ob >> bit) & 1:
+                        if (oa >> bit) & 1:
+                            res |= 1 << k
+                        k += 1
+            elif opc == "BSWAP":
+                res = ((oa & 0xFF) << 24) | ((oa & 0xFF00) << 8) | ((oa >> 8) & 0xFF00) | ((oa >> 24) & 0xFF)
+            elif opc == "SHUFFLE":
+                for k in range(4):
+                    sel = (ob >> (k * 2)) & 0x3
+                    res |= ((oa >> (sel * 8)) & 0xFF) << (k * 8)
+            elif opc == "ZIP":
+                res = (oa & 0xFF) | ((ob & 0xFF) << 8) | (((oa >> 8) & 0xFF) << 16) | (((ob >> 8) & 0xFF) << 24)
+            elif opc == "UNZIP":
+                res = (oa & 0xFF) | (((oa >> 16) & 0xFF) << 8) | ((ob & 0xFF) << 16) | (((ob >> 16) & 0xFF) << 24)
+            elif opc == "POPCNT":
+                res = bin(oa).count("1")
+            elif opc == "CLZ":
+                res = 32 if oa == 0 else (32 - oa.bit_length())
+            elif opc == "FIRST_MATCH":
+                res = 0xFFFFFFFF
+                for k in range(4):
+                    if (oa >> (k * 8)) & 0xFF:
+                        res = k
+                        break
+            s["res"] = u32(res)
+
+        if shf_a_we:
+            s["a"] = shf_a_d
+        if shf_c_we:
+            s["c"] = shf_c_d
+        s["trig"] = shf_t_we
+        if shf_t_we:
+            s["b"], s["opc"], s["lane"] = shf_t_b, shf_t_op, lane
+
+        # MUL_DIV
+        m = self.mul
+        if m["trig"]:
+            oa, ob, opc = m["a"], m["b"], m["opc"]
+            sa, sb = s32(oa), s32(ob)
+            if opc == "MUL":
+                m["res"] = u32(sa * sb)
+            elif opc == "MULH":
+                m["res"] = u32((sa * sb) >> 32)
+            elif opc == "MULHU":
+                m["res"] = u32((oa * ob) >> 32)
+            elif opc == "MULHSU":
+                m["res"] = u32((sa * ob) >> 32)
+            elif opc == "MAC":
+                m["acc"] = u32(s32(m["acc"]) + sa * sb)
+                m["res"] = m["acc"]
+            elif opc == "DOT":
+                d = sum(sext((oa >> (k * 8)) & 0xFF, 8) * sext((ob >> (k * 8)) & 0xFF, 8) for k in range(4))
+                m["res"] = u32(d)
+            elif opc == "DIV":
+                if sb == 0:
+                    m["res"] = 0xFFFFFFFF
+                elif oa == 0x80000000 and sb == -1:
+                    m["res"] = 0x80000000
+                else:
+                    q = int(sa / sb)  # truncates toward zero like VHDL
+                    m["res"] = u32(q)
+            elif opc == "DIVU":
+                m["res"] = 0xFFFFFFFF if ob == 0 else u32(oa // ob)
+            elif opc == "REM":
+                if sb == 0:
+                    m["res"] = oa
+                elif oa == 0x80000000 and sb == -1:
+                    m["res"] = 0
+                else:
+                    q = int(sa / sb)  # truncates toward zero like VHDL
+                    m["res"] = u32(sa - q * sb)
+            elif opc == "REMU":
+                m["res"] = oa if ob == 0 else u32(oa % ob)
+
+        if mul_a_we:
+            m["a"] = mul_a_d
+        m["trig"] = mul_t_we
+        if mul_t_we:
+            m["b"], m["opc"] = mul_t_b, mul_t_op
+
+        # LSU
+        for p in range(2):
+            l = self.lsu[p]
+            if l["rsp_pend"]:
+                boff = l["rsp_boff"]
+                raw = l["dmem_rdata"]
+                ropc = l["rsp_opc"]
+                if ropc == "LD_B":
+                    l["rdata"] = u32(sext((raw >> (boff * 8)) & 0xFF, 8))
+                elif ropc == "LD_BU":
+                    l["rdata"] = (raw >> (boff * 8)) & 0xFF
+                elif ropc == "LD_H":
+                    l["rdata"] = u32(sext((raw >> (boff * 8)) & 0xFFFF, 16))
+                elif ropc == "LD_HU":
+                    l["rdata"] = (raw >> (boff * 8)) & 0xFFFF
+                else:
+                    l["rdata"] = raw
+
+            is_st = l["opc"] in ("ST_B", "ST_H", "ST_W", "ST_D")
+            if l["req_pend"] and not is_st:
+                l["rsp_pend"] = 1
+                l["rsp_opc"] = l["opc"]
+                l["rsp_boff"] = u32(l["base"] + l["off"]) & 0x3
+            else:
+                l["rsp_pend"] = 0
+
+            if lsu_a_we[p]:
+                l["base"] = lsu_a_d[p]
+            if lsu_w_we[p]:
+                l["wdata"] = lsu_w_d[p]
+            if lsu_t_we[p]:
+                l["off"], l["opc"], l["req_pend"] = lsu_t_off[p], lsu_t_op[p], 1
+            else:
+                l["req_pend"] = 0
+
+        # GCU (sees pre-edge wcoll_reg from mem_dmem_tdp)
+        if self.wcoll_reg:
+            self.wcoll_sticky = 1
+        self.wcoll_reg = wcoll_pulse
+        for i in (1, 0):
+            fwe, fz, fc, fany, fall = alu_fwe_pre[i]
+            if fwe:
+                self.flags["z"] = fz
+                self.flags["c"] = fc
+                self.flags["any"] = fany
+                self.flags["all"] = fall
+        if gcu_a_we:
+            self.gcu_a = gcu_a_d
+
+        trig_br = False
+        redir_target = 0
+        if gcu_t_we:
+            if gcu_t_op == "JUMP":
+                trig_br, redir_target = True, gcu_t_b
+            elif gcu_t_op == "CALL":
+                self.link_reg = u32(self.pc_exec + 16)
+                trig_br, redir_target = True, gcu_t_b
+            elif gcu_t_op == "TBL_BASE":
+                self.tbl_base = gcu_t_b
+                self.tbl_stride = self.gcu_a & 0xF
+            elif gcu_t_op == "TBL_JUMP":
+                trig_br = True
+                redir_target = u32(self.tbl_base + (gcu_t_b << self.tbl_stride))
+            elif gcu_t_op == "CSR_RD":
+                addr = gcu_t_b & 0xFF
+                if addr == 0x00:
+                    self.gcu_csr = self.wcoll_sticky | (self.halted << 1) | (self.err_sticky << 2)
+                elif addr == 0x01:
+                    self.gcu_csr = (self.flags["z"] | (self.flags["c"] << 1) |
+                                    (self.flags["any"] << 2) | (self.flags["all"] << 3) |
+                                    (self.flags["ev"] << 4))
+                elif addr == 0x02:
+                    self.gcu_csr = self.link_reg
+                elif addr == 0x03:
+                    self.gcu_csr = (self.rf_sink_en << 6) | (self.rf_sink_idx & 0x3F)
+                elif addr == 0x10:
+                    self.gcu_csr = (32 << 24) | (8 << 16) | (2 << 12) | (2 << 8) | (1 << 4) | 1
+                elif addr == 0x11:
+                    self.gcu_csr = (1 << 0) | (1 << 1) | (64 << 8) | (1 << 16)
+                else:
+                    self.gcu_csr = 0
+            elif gcu_t_op == "CSR_WR":
+                addr = gcu_t_b & 0xFF
+                if addr == 0x00:
+                    if (self.gcu_a & 1) == 0:
+                        self.wcoll_sticky = 0
+                    if (self.gcu_a & 4) == 0:
+                        self.err_sticky = 0
+                elif addr == 0x03:
+                    self.rf_sink_en = (self.gcu_a >> 6) & 1
+                    self.rf_sink_idx = self.gcu_a & 0x3F
+
+        gcu_redir_pre = self.gcu_redirect
+        self.gcu_redirect = 1 if trig_br else 0
+
+        rep_last = (self.rep_cnt == 1)
+        rep_cnt_pre = self.rep_cnt
+        if not self.halted:
+            if trig_br:
+                self.rep_cnt = 0
+                self.pc_fetch = redir_target
+            elif bundle_val and halt and self.rep_cnt == 0:
+                self.halted = 1
+            elif bundle_val and self.rep_cnt != 0:
+                self.rep_cnt -= 1
+                if self.rep_cnt == 0:
+                    self.pc_exec = self.pc_fetch
+                    self.pc_fetch = u32(self.pc_fetch + 16)
+            elif bundle_val and repeat != 0:
+                self.rep_cnt = repeat
+            else:
+                self.pc_exec = self.pc_fetch
+                self.pc_fetch = u32(self.pc_fetch + 16)
+
+        # Fetch pipeline registers (sees pre-edge gcu_redirect)
+        if not self.halted:
+            if gcu_redir_pre:
+                self.if_valid = 0
+                self.rep_act = 0
+            else:
+                self.if_valid = 1
+                if bundle_val and repeat != 0 and self.rep_act == 0:
+                    self.rep_act = 1
+                    self.rep_inst = active_inst
+                elif self.rep_act and rep_last:
+                    self.rep_act = 0
+
+        return trace_line
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Mahoraga v0 Golden Reference Simulator")
+    ap.add_argument("imem_hex", type=Path, help="Input IMEM .hex file")
+    ap.add_argument("-t", "--trace", type=Path, required=True, help="Output trace file")
+    ap.add_argument("--max-cycles", type=int, default=2000, help="Max simulation cycles")
+    args = ap.parse_args()
+
+    words = [int(line.strip(), 16) for line in args.imem_hex.read_text().splitlines() if line.strip()]
+    sim = MahoragaGoldenSim(words)
+    traces = []
+    for cyc in range(args.max_cycles):
+        if sim.halted:
+            break
+        traces.append(sim.step(cyc))
+
+    args.trace.parent.mkdir(parents=True, exist_ok=True)
+    args.trace.write_text("\n".join(traces) + "\n")
+    print(f"[mahoraga_sim] Simulated {len(traces)} cycles (halted={sim.halted}) -> {args.trace}")
+    return 0 if sim.halted else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

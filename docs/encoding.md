@@ -1,0 +1,153 @@
+# Mahoraga v0 — 128-Bit Instruction Bundle Encoding (`docs/encoding.md`)
+
+## 1. Overview
+`Mahoraga v0` uses an uncompressed, fixed **128-bit** (`[127:0]`) VLIW/TTA instruction bundle.
+All fields are **table-driven** across:
+- RTL: [`rtl/core/mahoraga_pkg.vhd`](../rtl/core/mahoraga_pkg.vhd)
+- Assembler: [`tools/asm/mahoraga_asm.py`](../tools/asm/mahoraga_asm.py)
+- Golden Simulator: [`sim/golden/mahoraga_sim.py`](../sim/golden/mahoraga_sim.py)
+
+---
+
+## 2. Top-Level 128-Bit Bundle Layout
+
+| Bits | Width | Field | Description |
+| :--- | :---: | :--- | :--- |
+| `[127:126]` | 2 | `FMT` | Bundle format selector (`00` = 6-Move + 21b IMM, `01` = 8-Move Full Bus, `10` = 5-Move + 32b IMM, `11` = Reserved) |
+| `[125:124]` | 2 | `LANE` | Global SWAR partition: `00`=`1×32`, `01`=`2×16`, `10`=`4×8`, `11`=`8×4` (when `SWAR_NIBBLE_EN=true`) |
+| `[123:120]` | 4 | `REPEAT` | Hardware loop count minus 1 (`0` = 1 execution, `15` = 16 executions) |
+| `[119]` | 1 | `HALT` | `1` = halt core cleanly after this bundle retires |
+| `[118:84]` | 35 | `RF_IDX` | Decoupled 4R/1W Register File index & indirect-mode group |
+| `[83:0]` | 84 | `PAYLOAD` | Format-dependent move slots and immediate field |
+
+### 2.1 RF-Index Field Group (`[118:84]`, 35 bits) & Packed `RF_IND`
+RF register indices are decoupled from transport move slots. Each port carries a 6-bit register index (`0..63`) plus a 1-bit `IND` flag (`0` = direct `IDX[5:0]`, `1` = indirect `(IDX[5:0] + port_offset[4:0]) mod 64` when `RF_INDIRECT_EN=true`).
+
+Writing to the single `RF_IND` destination socket latches a **packed 25-bit per-port offset vector**:
+- `rf_ind[4:0]`   -> `RFW0` offset
+- `rf_ind[9:5]`   -> `RFR0` offset
+- `rf_ind[14:10]` -> `RFR1` offset
+- `rf_ind[19:15]` -> `RFR2` offset
+- `rf_ind[24:20]` -> `RFR3` offset
+
+| Bits | Port | Subfields |
+| :--- | :--- | :--- |
+| `[118:112]` | `RFR0` | `[118]`=`IND`, `[117:112]`=`IDX[5:0]` |
+| `[111:105]` | `RFR1` | `[111]`=`IND`, `[110:105]`=`IDX[5:0]` |
+| `[104:98]` | `RFR2` | `[104]`=`IND`, `[103:98]`=`IDX[5:0]` |
+| `[97:91]` | `RFR3` | `[97]`=`IND`, `[96:91]`=`IDX[5:0]` |
+| `[90:84]` | `RFW0` | `[90]`=`IND`, `[89:84]`=`IDX[5:0]` |
+
+---
+
+## 3. Payload Formats (`[83:0]`, 84 bits)
+
+### 3.1 `FMT = 00`: 6-Move Compute + 21-Bit Immediate
+Exercises `BUS0, BUS1, BUS2, BUS3, BUS4, BUS6` simultaneously with a 21-bit signed immediate (`IMM[20:0]`):
+- `[83:73]` (11b): `BUS0` move slot (`GUARD[3] + SRC[3] + DST[5]`)
+- `[72:62]` (11b): `BUS1` move slot (`GUARD[3] + SRC[3] + DST[5]`)
+- `[61:51]` (11b): `BUS2` move slot (`GUARD[3] + SRC[3] + DST[5]`)
+- `[50:41]` (10b): `BUS3` move slot (`GUARD[3] + SRC[3] + DST[4]`)
+- `[40:31]` (10b): `BUS4` move slot (`GUARD[3] + SRC[3] + DST[4]`)
+- `[30:21]` (10b): `BUS6` move slot (`GUARD[3] + SRC[3] + DST[4]`)
+- `[20:0]` (21b): `IMM[20:0]` (sign-extended to `XLEN`)
+
+### 3.2 `FMT = 01`: 8-Move Full-Bus Bundle
+Exercises all 8 transport buses (`BUS0..BUS7`) simultaneously (`IMM` decoded via a 4-entry LUT in `[1:0]`):
+- `[83:73]` (11b): `BUS0` move slot (`G[3]+S[3]+D[5]`)
+- `[72:62]` (11b): `BUS1` move slot (`G[3]+S[3]+D[5]`)
+- `[61:51]` (11b): `BUS2` move slot (`G[3]+S[3]+D[5]`)
+- `[50:41]` (10b): `BUS3` move slot (`G[3]+S[3]+D[4]`)
+- `[40:31]` (10b): `BUS4` move slot (`G[3]+S[3]+D[4]`)
+- `[30:21]` (10b): `BUS5` move slot (`G[3]+S[3]+D[4]`)
+- `[20:11]` (10b): `BUS6` move slot (`G[3]+S[3]+D[4]`)
+- `[10:2]` (9b): `BUS7` move slot (`G[3]+S[3]+D[3]`)
+- `[1:0]` (2b): `IMM_LUT`: `"00"->0`, `"01"->1`, `"10"->4`, `"11"->-1` (all `'1'`s across `XLEN`)
+
+### 3.3 `FMT = 10`: 5-Move + 32-Bit Immediate
+Exercises `BUS0, BUS1, BUS4, BUS5, BUS6` with a full 32-bit immediate (`IMM[31:0]`):
+- `[83:73]` (11b): `BUS0` move slot
+- `[72:62]` (11b): `BUS1` move slot
+- `[61:52]` (10b): `BUS4` move slot
+- `[51:42]` (10b): `BUS6` move slot
+- `[41:32]` (10b): `BUS5` move slot (`LSU1` / `RFW0`)
+- `[31:0]` (32b): `IMM[31:0]` (sign-extended if `XLEN=64`)
+
+### 3.4 128-Bit Bit-Budget Trade-Off Note
+Fitting 8 move slots + 3-bit guards + 4R/1W 64-entry RF indices (with indirect flags) + per-FU opcodes + wide immediates into 128 bits creates a natural 128-bit budget tension (`9 + 35 + 82 = 126` bits before `IMM`). Rather than shrinking the RF or reducing guard expressiveness, `v0` uses the 2-bit `FMT` header to multiplex `IMM` width (`21b` in 6-bus mode, `2b` in full 8-bus mode, `32b` in 4-bus mode). The assembler automatically selects the narrowest matching `FMT`.
+
+---
+
+## 4. Per-Move Guard Encoding (3 bits)
+
+| Code | Mnemonic | Condition |
+| :---: | :--- | :--- |
+| `000` | `ALWAYS` | Unconditional (default) |
+| `001` | `Z` | `flag_z = 1` |
+| `010` | `NZ` | `flag_z = 0` |
+| `011` | `C` | `flag_c = 1` |
+| `100` | `NC` | `flag_c = 0` |
+| `101` | `ANY` | `flag_any = 1` (any SWAR lane match) |
+| `110` | `ALL` | `flag_all = 1` (all SWAR lanes match) |
+| `111` | `EVENT` | `flag_event = 1` (external/CSR event) |
+
+---
+
+## 5. Per-Bus Local Socket Maps
+
+### 5.1 Source Sockets (`SRC`, 3 bits per bus)
+`0 = NONE` (move is a NOP), `1 = IMM` on every bus. Slots `2..7`:
+
+| Bus | `2` | `3` | `4` | `5` | `6` | `7` |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `BUS0` | `RFR0` | `RFR1` | `ALU0.RES` | `ALU1.RES` | `LSU0.RDATA` | `GCU0.CSR` |
+| `BUS1` | `RFR1` | `RFR2` | `ALU0.RES` | `SHIFT0.RES` | `LSU1.RDATA` | `GCU0.PC` |
+| `BUS2` | `RFR2` | `RFR3` | `ALU1.RES` | `SHIFT0.RES` | `MUL0.RES` | `LSU0.RDATA` |
+| `BUS3` | `RFR0` | `RFR3` | `ALU0.RES` | `MUL0.RES` | `LSU1.RDATA` | `GCU0.CSR` |
+| `BUS4` | `RFR0` | `RFR1` | `ALU0.RES` | `ALU1.RES` | `SHIFT0.RES` | `LSU0.RDATA` |
+| `BUS5` | `RFR2` | `RFR3` | `ALU0.RES` | `ALU1.RES` | `MUL0.RES` | `LSU1.RDATA` |
+| `BUS6` | `RFR0` | `RFR2` | `ALU0.RES` | `SHIFT0.RES` | `LSU0.RDATA` | `GCU0.PC` |
+| `BUS7` | `RFR1` | `RFR3` | `ALU1.RES` | `MUL0.RES` | `LSU1.RDATA` | `GCU0.CSR` |
+
+### 5.2 Destination Sockets (`DST`, per-bus width)
+- **`BUS0` (`DST[4:0]`, 5b):** `0=NONE`, `1=RFW0`, `2=RF_IND`, `3=ALU0.A`, `4=ALU0.M`, `5..18=ALU0.TRIG_<OP>` (`ADD, SUB, ADD_SAT, SUB_SAT, MIN, MAX, AND, OR, XOR, NOT, CMP_EQ, CMP_LTU, CMP_LTS, SELECT_MASK`), `19=ALU1.A`, `20=LSU0.ADDR`, `21=GCU0.A`.
+- **`BUS1` (`DST[4:0]`, 5b):** `0=NONE`, `1=RFW0`, `2=RF_IND`, `3=ALU1.A`, `4=ALU1.M`, `5..18=ALU1.TRIG_<OP>`, `19=ALU0.A`, `20=SHIFT0.A`, `21=LSU1.ADDR`.
+- **`BUS2` (`DST[4:0]`, 5b):** `0=NONE`, `1=RFW0`, `2=RF_IND`, `3=SHIFT0.A`, `4=SHIFT0.C`, `5..19=SHIFT0.TRIG_<OP>` (`SLL, SRL, SRA, ROL, ROR, BEXT, BINS, PEXT, BSWAP, SHUFFLE, ZIP, UNZIP, POPCNT, CLZ, FIRST_MATCH`), `20=ALU0.A`, `21=ALU1.A`.
+- **`BUS3` (`DST[3:0]`, 4b):** `0=NONE`, `1=RFW0`, `2=RF_IND`, `3=MUL0.A`, `4..13=MUL0.TRIG_<OP>` (`MUL, MULH, MULHU, MULHSU, MAC, DOT, DIV, DIVU, REM, REMU`).
+- **`BUS4` (`DST[3:0]`, 4b):** `0=NONE`, `1=RFW0`, `2=LSU0.ADDR`, `3=LSU0.WDATA`, `4..13=LSU0.TRIG_<OP>` (`LD_B, LD_BU, LD_H, LD_HU, LD_W, ST_B, ST_H, ST_W, LD_D, ST_D`).
+- **`BUS5` (`DST[3:0]`, 4b):** `0=NONE`, `1=RFW0`, `2=LSU1.ADDR`, `3=LSU1.WDATA`, `4..13=LSU1.TRIG_<OP>` (`LD_B, LD_BU, LD_H, LD_HU, LD_W, ST_B, ST_H, ST_W, LD_D, ST_D`).
+- **`BUS6` (`DST[3:0]`, 4b):** `0=NONE`, `1=RFW0`, `2=RF_IND`, `3=GCU0.A`, `4=GCU0.TRIG_JUMP`, `5=GCU0.TRIG_CALL`, `6=GCU0.TRIG_TBL_BASE`, `7=GCU0.TRIG_TBL_JUMP`, `8=GCU0.TRIG_CSR_RD`, `9=GCU0.TRIG_CSR_WR`.
+- **`BUS7` (`DST[2:0]`, 3b):** `0=NONE`, `1=RFW0`, `2=RF_IND`, `3=ALU0.A`, `4=ALU1.A`, `5=SHIFT0.A`, `6=MUL0.A`, `7=LSU0.WDATA`.
+
+---
+
+## 6. Functional Unit Operand & Trigger-Port Contracts
+
+| FU | Port | Role | Ops Using Port |
+| :--- | :--- | :--- | :--- |
+| **`ALU_SWAR`** | `A` | Primary operand `a` | All 2-input & 3-input ops (`NOT` ignores `A`) |
+| | `M` | 3rd operand `mask` (`(a & m) \| (b & ~m)`) | `SELECT_MASK` |
+| | `TRIG_<OP>` | Operand `b` + triggers ALU compute | All 14 ops |
+| **`SHIFT_PERM`** | `A` | Primary data word | All 15 ops |
+| | `C` | 3rd operand (insert value) | `BINS` (`a[off+:wid] = c[0+:wid]`) |
+| | `TRIG_<OP>` | Shift amount / `BEXT`/`BINS` `[11:6]=width,[5:0]=off` / `PEXT` mask / `SHUFFLE` sel / `ZIP`/`UNZIP` second vector | All 15 ops |
+| **`MUL_DIV`** | `A` | Multiplicand / dividend | All 10 ops (`MUL..REMU`) |
+| | `TRIG_<OP>` | Multiplier / divisor + trigger (non-trapping `DIV`/`REM` on `0` and `INT_MIN/-1`) | All 10 ops |
+| **`LSU`** | `ADDR` | Base address | All `LD_*` and `ST_*` |
+| | `WDATA` | Store data | `ST_B`, `ST_H`, `ST_W`, `ST_D` |
+| | `TRIG_<OP>` | Signed/unsigned byte offset (`eff = ADDR + offset`) + trigger | All `LD_*` and `ST_*` |
+| **`GCU`** | `A` | `TBL_BASE` stride (`A[3:0]`) or `CSR_WR` write data | `TBL_BASE`, `CSR_WR` |
+| | `TRIG_<OP>` | Target PC (`JUMP`/`CALL`), base (`TBL_BASE`), index (`TBL_JUMP`), CSR addr (`CSR_RD`/`CSR_WR`) | All 6 ops |
+
+---
+
+## 7. Control & Status Registers (CSRs)
+
+| Addr | Name | Access | Bit Layout |
+| :---: | :--- | :---: | :--- |
+| `0x00` | `CSR_STATUS` | R/W | `[0]`=sticky `LSU_WCOLL` (write `0` to clear), `[1]`=`HALTED`, `[2]`=sticky `MEM_ERR` |
+| `0x01` | `CSR_FLAGS` | R | `[0]=Z`, `[1]=C`, `[2]=ANY`, `[3]=ALL`, `[4]=EVENT` |
+| `0x02` | `CSR_LINK` | R | Return address (`PC + 16`) from last `GCU0.TRIG_CALL` |
+| `0x03` | `CSR_RF_SINK` | R/W | `[6]=EN` (reset `0`), `[5:0]=IDX` (reset `0`); drops writes & returns `0` on reads to `IDX` when `EN=1` |
+| `0x10` | `CSR_MFEAT0` | R | `[31:24]=XLEN`, `[23:16]=NUM_BUSES`, `[15:12]=N_ALU_SWAR`, `[11:8]=N_LSU`, `[7:4]=N_SHIFT_PERM`, `[3:0]=N_MUL_DIV` |
+| `0x11` | `CSR_MFEAT1` | R | `[0]=RF_INDIRECT_EN`, `[1]=FU_DIV_EN`, `[2]=SWAR_NIBBLE_EN`, `[15:8]=RF_NUM_REGS`, `[23:16]=N_GCU` |
