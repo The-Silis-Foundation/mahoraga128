@@ -15,7 +15,7 @@ WAVE_GHW  := $(BUILD_DIR)/tb_mahoraga.ghw
 
 TESTS     := test_smoke test_hardening
 
-.PHONY: all test test-generics compiler-gen compiler-check bench-host sim lint clean
+.PHONY: all test test-generics compiler-gen compiler-check bench-host arena-sim arena-synth sim lint clean
 
 all: test
 
@@ -79,6 +79,12 @@ compiler-check: compiler-gen
 bench-host: | $(BUILD_DIR)
 	gcc -std=c99 -O2 -Wall -Wextra -D__HOST_BENCH__ sw/benchmarks/bench_suite.c -o $(BUILD_DIR)/bench_host
 	./$(BUILD_DIR)/bench_host || true
+
+arena-sim:
+	python3 sw/benchmarks/arena/run_arena_sim.py
+
+arena-synth:
+	python3 sw/benchmarks/arena/run_arena_synth.py
 
 clean:
 	rm -rf $(BUILD_DIR) *.ghw *.vcd work-obj08.cf __pycache__

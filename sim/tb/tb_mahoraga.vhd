@@ -11,6 +11,7 @@ use work.mahoraga_pkg.all;
 entity tb_mahoraga is
   generic (
     G_IMEM_FILE  : string  := "build/test_smoke.hex";
+    G_DMEM_FILE  : string  := "";
     G_TRACE_FILE : string  := "build/rtl_trace.txt";
     G_MAX_CYCLES : natural := 2000
   );
@@ -43,7 +44,7 @@ begin
       IMEM_ADDR_W    => 10,
       DMEM_ADDR_W    => 12,
       IMEM_INIT_FILE => G_IMEM_FILE,
-      DMEM_INIT_FILE => ""
+      DMEM_INIT_FILE => G_DMEM_FILE
     )
     port map (
       clk_i       => clk,

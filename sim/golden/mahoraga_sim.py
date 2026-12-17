@@ -136,7 +136,8 @@ class MahoragaGoldenSim:
         self.shf = {"a": 0, "b": 0, "c": 0, "opc": "SLL", "lane": 0, "trig": 0, "res": 0}
 
         # 1x MUL_DIV
-        self.mul = {"a": 0, "b": 0, "opc": "MUL", "trig": 0, "acc": 0, "res": 0}
+        self.mul = {"a": 0, "b": 0, "opc": "MUL", "trig": 0, "acc": 0, "res": 0,
+                    "div_cnt": 0, "div_res": 0}
 
         # 2x LSU
         self.lsu = [
@@ -367,7 +368,8 @@ class MahoragaGoldenSim:
             idx = (self.pc_fetch >> 4) % len(self.imem)
             self.imem_rdata = self.imem[idx]
 
-        # DMEM TDP sync read/write
+        # DMEM TDP sync read/write (snapshot pre-edge dmem_rdata for LSU concurrency)
+        dmem_rdata_pre = [self.lsu[p]["dmem_rdata"] for p in range(2)]
         idx0 = (req0[3] >> 2) % len(self.dmem)
         idx1 = (req1[3] >> 2) % len(self.dmem)
         if req0[0]:
@@ -512,8 +514,15 @@ class MahoragaGoldenSim:
         if shf_t_we:
             s["b"], s["opc"], s["lane"] = shf_t_b, shf_t_op, lane
 
-        # MUL_DIV
+        # MUL_DIV (iterative XLEN-cycle divider for non-edge DIV/REM)
         m = self.mul
+        if m["div_cnt"] > 0:
+            if m["div_cnt"] == 1:
+                m["res"] = m["div_res"]
+                m["div_cnt"] = 0
+            else:
+                m["div_cnt"] -= 1
+
         if m["trig"]:
             oa, ob, opc = m["a"], m["b"], m["opc"]
             sa, sb = s32(oa), s32(ob)
@@ -538,19 +547,29 @@ class MahoragaGoldenSim:
                     m["res"] = 0x80000000
                 else:
                     q = int(sa / sb)  # truncates toward zero like VHDL
-                    m["res"] = u32(q)
+                    m["div_res"] = u32(q)
+                    m["div_cnt"] = 32
             elif opc == "DIVU":
-                m["res"] = 0xFFFFFFFF if ob == 0 else u32(oa // ob)
+                if ob == 0:
+                    m["res"] = 0xFFFFFFFF
+                else:
+                    m["div_res"] = u32(oa // ob)
+                    m["div_cnt"] = 32
             elif opc == "REM":
                 if sb == 0:
                     m["res"] = oa
                 elif oa == 0x80000000 and sb == -1:
                     m["res"] = 0
                 else:
-                    q = int(sa / sb)  # truncates toward zero like VHDL
-                    m["res"] = u32(sa - q * sb)
+                    q = int(sa / sb)
+                    m["div_res"] = u32(sa - q * sb)
+                    m["div_cnt"] = 32
             elif opc == "REMU":
-                m["res"] = oa if ob == 0 else u32(oa % ob)
+                if ob == 0:
+                    m["res"] = oa
+                else:
+                    m["div_res"] = u32(oa % ob)
+                    m["div_cnt"] = 32
 
         if mul_a_we:
             m["a"] = mul_a_d
@@ -563,7 +582,7 @@ class MahoragaGoldenSim:
             l = self.lsu[p]
             if l["rsp_pend"]:
                 boff = l["rsp_boff"]
-                raw = l["dmem_rdata"]
+                raw = dmem_rdata_pre[p]
                 ropc = l["rsp_opc"]
                 if ropc == "LD_B":
                     l["rdata"] = u32(sext((raw >> (boff * 8)) & 0xFF, 8))
@@ -674,11 +693,10 @@ class MahoragaGoldenSim:
 
         # Fetch pipeline registers (sees pre-edge gcu_redirect)
         if not self.halted:
+            self.if_valid = 1
             if gcu_redir_pre:
-                self.if_valid = 0
                 self.rep_act = 0
             else:
-                self.if_valid = 1
                 if bundle_val and repeat != 0 and self.rep_act == 0:
                     self.rep_act = 1
                     self.rep_inst = active_inst

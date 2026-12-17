@@ -69,20 +69,18 @@ begin
         v_req.we := '1';
         case opc_reg is
           when LSU_OP_ST_B =>
-            v_req.wstrb(v_boff) := '1';
-            v_req.wdata((v_boff+1)*8-1 downto v_boff*8) := wdata_reg(7 downto 0);
+            v_req.wstrb := std_logic_vector(shift_left(to_unsigned(1, XLEN/8), v_boff));
+            v_req.wdata := std_logic_vector(shift_left(resize(unsigned(wdata_reg(7 downto 0)), XLEN), v_boff * 8));
           when LSU_OP_ST_H =>
-            v_req.wstrb(v_boff+1 downto v_boff) := "11";
-            v_req.wdata((v_boff+2)*8-1 downto v_boff*8) := wdata_reg(15 downto 0);
+            v_req.wstrb := std_logic_vector(shift_left(to_unsigned(3, XLEN/8), v_boff));
+            v_req.wdata := std_logic_vector(shift_left(resize(unsigned(wdata_reg(15 downto 0)), XLEN), v_boff * 8));
           when LSU_OP_ST_W =>
             if XLEN = 64 and v_boff >= 4 then
-              v_req.wstrb := (others => '0');
-              v_req.wstrb(v_req.wstrb'high downto v_req.wstrb'high-3) := "1111";
-              v_req.wdata(v_req.wdata'high downto v_req.wdata'high-31) := wdata_reg(31 downto 0);
+              v_req.wstrb := std_logic_vector(shift_left(to_unsigned(15, XLEN/8), 4));
+              v_req.wdata := std_logic_vector(shift_left(resize(unsigned(wdata_reg(31 downto 0)), XLEN), 32));
             else
-              v_req.wstrb := (others => '0');
-              v_req.wstrb(3 downto 0) := "1111";
-              v_req.wdata(31 downto 0) := wdata_reg(31 downto 0);
+              v_req.wstrb := std_logic_vector(to_unsigned(15, XLEN/8));
+              v_req.wdata := std_logic_vector(resize(unsigned(wdata_reg(31 downto 0)), XLEN));
             end if;
           when others => -- ST_D
             v_req.wstrb := (others => '1');
@@ -142,20 +140,20 @@ begin
           v_rdata := (others => '0');
           case rsp_opc_reg is
             when LSU_OP_LD_B =>
-              v_byte  := dmem_rsp_i.rdata((v_boff+1)*8-1 downto v_boff*8);
+              v_byte  := std_logic_vector(resize(shift_right(unsigned(dmem_rsp_i.rdata), v_boff * 8), 8));
               v_rdata := std_logic_vector(resize(signed(v_byte), XLEN));
             when LSU_OP_LD_BU =>
-              v_byte  := dmem_rsp_i.rdata((v_boff+1)*8-1 downto v_boff*8);
+              v_byte  := std_logic_vector(resize(shift_right(unsigned(dmem_rsp_i.rdata), v_boff * 8), 8));
               v_rdata := std_logic_vector(resize(unsigned(v_byte), XLEN));
             when LSU_OP_LD_H =>
-              v_half  := dmem_rsp_i.rdata((v_boff+2)*8-1 downto v_boff*8);
+              v_half  := std_logic_vector(resize(shift_right(unsigned(dmem_rsp_i.rdata), v_boff * 8), 16));
               v_rdata := std_logic_vector(resize(signed(v_half), XLEN));
             when LSU_OP_LD_HU =>
-              v_half  := dmem_rsp_i.rdata((v_boff+2)*8-1 downto v_boff*8);
+              v_half  := std_logic_vector(resize(shift_right(unsigned(dmem_rsp_i.rdata), v_boff * 8), 16));
               v_rdata := std_logic_vector(resize(unsigned(v_half), XLEN));
             when LSU_OP_LD_W =>
               if XLEN = 64 and v_boff >= 4 then
-                v_word := dmem_rsp_i.rdata(dmem_rsp_i.rdata'high downto dmem_rsp_i.rdata'high-31);
+                v_word := std_logic_vector(resize(shift_right(unsigned(dmem_rsp_i.rdata), 32), 32));
               else
                 v_word := dmem_rsp_i.rdata(31 downto 0);
               end if;

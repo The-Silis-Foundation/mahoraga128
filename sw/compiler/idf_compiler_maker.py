@@ -237,17 +237,18 @@ def build_adf_xml(cfg: Dict[str, Any]) -> ET.Element:
             ops,
         )
 
-    # MUL_DIV units (2-cycle registered latency)
+    # MUL_DIV units (2-cycle MUL/MAC/DOT, XLEN+2 cycle iterative DIV/MOD)
     if cfg["N_MUL_DIV"] > 0:
-        mul_ops = ["MUL", "MAC", "DOT8"]
+        div_lat = cfg["XLEN"] + 2
+        mul_ops = [("MUL", 2), ("MAC", 2), ("DOT8", 2)]
         if cfg["FU_DIV_EN"]:
-            mul_ops += ["DIV", "DIVU", "MOD", "MODU"]
+            mul_ops += [("DIV", div_lat), ("DIVU", div_lat), ("MOD", div_lat), ("MODU", div_lat)]
         add_fu(
             "MUL0", None,
             [("in1", xlen, True, False, bus_names),
              ("in2", xlen, True, True, bus_names),
              ("out1", xlen, False, False, bus_names)],
-            [(op, 2, [(1, "in1"), (2, "in2"), (3, "out1")]) for op in mul_ops],
+            [(op, lat, [(1, "in1"), (2, "in2"), (3, "out1")]) for op, lat in mul_ops],
         )
 
     # LSU units (3-cycle load, 2-cycle store)

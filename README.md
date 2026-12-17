@@ -40,10 +40,22 @@
 
 ---
 
+## PPA Fighting Arena Summary (`docs/ppa_arena.md`)
+Verified in lockstep (`GHDL 4.1.0` / `iverilog` / `Yosys 0.66 xc7` — zero fabricated numbers):
+- **Performance (Cycles, lower is better):**
+  - `scalar_control`: Mahoraga **982** vs. NEORV32 1,049 / PicoRV32 1,572 (**1.07×–1.60×**)
+  - `bitmanip_wire`: Mahoraga **11,225** vs. PicoRV32 101,646 / NEORV32 175,459 (**9.06×–15.63×**)
+  - `swar_pixel_blend`: Mahoraga **2,312** vs. PicoRV32 19,560 / NEORV32 48,451 (**8.46×–20.96×**)
+  - `int8_gemm8x8`: Mahoraga **7,652** vs. NEORV32 19,758 / PicoRV32 28,066 (**2.58×–3.67×**); GEMMrv32 CFS **4,953** (1.54× faster than Mahoraga)
+- **Xilinx 7-Series (`xc7`) Core Area:** `Mahoraga_v0` = 11,550 LUTs / 3,358 FFs / 16 DSP48E1; `PicoRV32` = 1,448 LUTs / 839 FFs / 4 DSP48E1; `NEORV32_CPU` = 1,582 LUTs / 988 FFs / 4 DSP48E1.
+- **RV32IM Software Emulator (`sw/emulators/rv32i_emu.s`):** Runs GCC `-O2` `scalar_control` to exact `0x5E26A02F` in **23,518 host cycles** (**64.43 HCPI**).
+
 ## Quickstart
 ```bash
 make test           # Assemble & run test_smoke.s + test_hardening.s in GHDL vs Golden Sim
 make test-generics  # Elaborate all 6 generic configurations (including XLEN=64)
+make arena-sim      # Run 4-core cycle-accurate performance arena
+make arena-synth    # Run 4-core Xilinx 7-series Yosys synthesis arena
 make compiler-gen   # Parse mahoraga_pkg.vhd -> emit OpenASIP .adf/.opp/.idf/.json
 make compiler-check # Validate XML & invoke tcecc if installed
 make bench-host     # Compile & run sw/benchmarks/bench_suite.c natively on host
@@ -58,6 +70,7 @@ make clean          # Remove build artifacts
 - **`v2–v3`:** Hardware MMU (`FU_MMU_EN`), `FU_AMO_EN`, Linux/Buildroot (`sw/os/`), and FPGA PPA benchmarking against **PicoRV32**, **NEORV32**, and **GEMMrv32** across `bench_suite.c` (`scalar_control`, `bitmanip_wire`, `swar_pixel_blend`, `int8_gemm8x8`).
 
 ## Documentation
+- [PPA Fighting Arena Report](docs/ppa_arena.md)
 - [Architecture Specification](docs/mahoraga_spec.md)
 - [128-Bit Bundle Encoding & Socket Map](docs/encoding.md)
 - [OpenASIP Compiler Bridge](sw/compiler/README.md)

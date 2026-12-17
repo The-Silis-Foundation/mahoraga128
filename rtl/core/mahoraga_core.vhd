@@ -177,11 +177,10 @@ begin
         rep_act_reg  <= '0';
         rep_inst_reg <= (others => '0');
       elsif stall_core = '0' and gcu_halted = '0' then
+        if_valid_reg <= '1';
         if gcu_redirect = '1' then
-          if_valid_reg <= '0';
-          rep_act_reg  <= '0';
+          rep_act_reg <= '0';
         else
-          if_valid_reg <= '1';
           if bundle_val = '1' and unsigned(repeat_f) /= 0 and rep_act_reg = '0' then
             rep_act_reg  <= '1';
             rep_inst_reg <= active_inst;
@@ -232,62 +231,62 @@ begin
       when FMT_6BUS_IMM21 =>
         -- BUS0 [83:73] (G3+S3+D5)
         bus_guard(0)    <= active_inst(83 downto 81);
-        bus_src_sock(0) <= BUS_SRC_MAP(0, to_integer(unsigned(active_inst(80 downto 78))));
+        bus_src_sock(0) <= decode_src_sock(0, active_inst(80 downto 78));
         bus_dst_code(0) <= to_integer(unsigned(active_inst(77 downto 73)));
         -- BUS1 [72:62]
         bus_guard(1)    <= active_inst(72 downto 70);
-        bus_src_sock(1) <= BUS_SRC_MAP(1, to_integer(unsigned(active_inst(69 downto 67))));
+        bus_src_sock(1) <= decode_src_sock(1, active_inst(69 downto 67));
         bus_dst_code(1) <= to_integer(unsigned(active_inst(66 downto 62)));
         -- BUS2 [61:51]
         bus_guard(2)    <= active_inst(61 downto 59);
-        bus_src_sock(2) <= BUS_SRC_MAP(2, to_integer(unsigned(active_inst(58 downto 56))));
+        bus_src_sock(2) <= decode_src_sock(2, active_inst(58 downto 56));
         bus_dst_code(2) <= to_integer(unsigned(active_inst(55 downto 51)));
         -- BUS3 [50:41] (G3+S3+D4)
         bus_guard(3)    <= active_inst(50 downto 48);
-        bus_src_sock(3) <= BUS_SRC_MAP(3, to_integer(unsigned(active_inst(47 downto 45))));
+        bus_src_sock(3) <= decode_src_sock(3, active_inst(47 downto 45));
         bus_dst_code(3) <= to_integer(unsigned(active_inst(44 downto 41)));
         -- BUS4 [40:31]
         bus_guard(4)    <= active_inst(40 downto 38);
-        bus_src_sock(4) <= BUS_SRC_MAP(4, to_integer(unsigned(active_inst(37 downto 35))));
+        bus_src_sock(4) <= decode_src_sock(4, active_inst(37 downto 35));
         bus_dst_code(4) <= to_integer(unsigned(active_inst(34 downto 31)));
         -- BUS6 [30:21]
         bus_guard(6)    <= active_inst(30 downto 28);
-        bus_src_sock(6) <= BUS_SRC_MAP(6, to_integer(unsigned(active_inst(27 downto 25))));
+        bus_src_sock(6) <= decode_src_sock(6, active_inst(27 downto 25));
         bus_dst_code(6) <= to_integer(unsigned(active_inst(24 downto 21)));
         -- IMM [20:0] sign-extended
         imm_val <= std_logic_vector(resize(signed(active_inst(20 downto 0)), XLEN));
 
       when FMT_8BUS_FULL =>
         bus_guard(0)    <= active_inst(83 downto 81);
-        bus_src_sock(0) <= BUS_SRC_MAP(0, to_integer(unsigned(active_inst(80 downto 78))));
+        bus_src_sock(0) <= decode_src_sock(0, active_inst(80 downto 78));
         bus_dst_code(0) <= to_integer(unsigned(active_inst(77 downto 73)));
 
         bus_guard(1)    <= active_inst(72 downto 70);
-        bus_src_sock(1) <= BUS_SRC_MAP(1, to_integer(unsigned(active_inst(69 downto 67))));
+        bus_src_sock(1) <= decode_src_sock(1, active_inst(69 downto 67));
         bus_dst_code(1) <= to_integer(unsigned(active_inst(66 downto 62)));
 
         bus_guard(2)    <= active_inst(61 downto 59);
-        bus_src_sock(2) <= BUS_SRC_MAP(2, to_integer(unsigned(active_inst(58 downto 56))));
+        bus_src_sock(2) <= decode_src_sock(2, active_inst(58 downto 56));
         bus_dst_code(2) <= to_integer(unsigned(active_inst(55 downto 51)));
 
         bus_guard(3)    <= active_inst(50 downto 48);
-        bus_src_sock(3) <= BUS_SRC_MAP(3, to_integer(unsigned(active_inst(47 downto 45))));
+        bus_src_sock(3) <= decode_src_sock(3, active_inst(47 downto 45));
         bus_dst_code(3) <= to_integer(unsigned(active_inst(44 downto 41)));
 
         bus_guard(4)    <= active_inst(40 downto 38);
-        bus_src_sock(4) <= BUS_SRC_MAP(4, to_integer(unsigned(active_inst(37 downto 35))));
+        bus_src_sock(4) <= decode_src_sock(4, active_inst(37 downto 35));
         bus_dst_code(4) <= to_integer(unsigned(active_inst(34 downto 31)));
 
         bus_guard(5)    <= active_inst(30 downto 28);
-        bus_src_sock(5) <= BUS_SRC_MAP(5, to_integer(unsigned(active_inst(27 downto 25))));
+        bus_src_sock(5) <= decode_src_sock(5, active_inst(27 downto 25));
         bus_dst_code(5) <= to_integer(unsigned(active_inst(24 downto 21)));
 
         bus_guard(6)    <= active_inst(20 downto 18);
-        bus_src_sock(6) <= BUS_SRC_MAP(6, to_integer(unsigned(active_inst(17 downto 15))));
+        bus_src_sock(6) <= decode_src_sock(6, active_inst(17 downto 15));
         bus_dst_code(6) <= to_integer(unsigned(active_inst(14 downto 11)));
 
         bus_guard(7)    <= active_inst(10 downto 8);
-        bus_src_sock(7) <= BUS_SRC_MAP(7, to_integer(unsigned(active_inst(7 downto 5))));
+        bus_src_sock(7) <= decode_src_sock(7, active_inst(7 downto 5));
         bus_dst_code(7) <= to_integer(unsigned(active_inst(4 downto 2)));
 
         -- FMT = 01 inline constant LUT: 00->0, 01->1, 10->4, 11->-1
@@ -300,24 +299,24 @@ begin
 
       when FMT_5BUS_IMM32 =>
         bus_guard(0)    <= active_inst(83 downto 81);
-        bus_src_sock(0) <= BUS_SRC_MAP(0, to_integer(unsigned(active_inst(80 downto 78))));
+        bus_src_sock(0) <= decode_src_sock(0, active_inst(80 downto 78));
         bus_dst_code(0) <= to_integer(unsigned(active_inst(77 downto 73)));
 
         bus_guard(1)    <= active_inst(72 downto 70);
-        bus_src_sock(1) <= BUS_SRC_MAP(1, to_integer(unsigned(active_inst(69 downto 67))));
+        bus_src_sock(1) <= decode_src_sock(1, active_inst(69 downto 67));
         bus_dst_code(1) <= to_integer(unsigned(active_inst(66 downto 62)));
 
         bus_guard(4)    <= active_inst(61 downto 59);
-        bus_src_sock(4) <= BUS_SRC_MAP(4, to_integer(unsigned(active_inst(58 downto 56))));
+        bus_src_sock(4) <= decode_src_sock(4, active_inst(58 downto 56));
         bus_dst_code(4) <= to_integer(unsigned(active_inst(55 downto 52)));
 
         bus_guard(6)    <= active_inst(51 downto 49);
-        bus_src_sock(6) <= BUS_SRC_MAP(6, to_integer(unsigned(active_inst(48 downto 46))));
+        bus_src_sock(6) <= decode_src_sock(6, active_inst(48 downto 46));
         bus_dst_code(6) <= to_integer(unsigned(active_inst(45 downto 42)));
 
         -- Reclaimed [41:32] for BUS5 (LSU1)
         bus_guard(5)    <= active_inst(41 downto 39);
-        bus_src_sock(5) <= BUS_SRC_MAP(5, to_integer(unsigned(active_inst(38 downto 36))));
+        bus_src_sock(5) <= decode_src_sock(5, active_inst(38 downto 36));
         bus_dst_code(5) <= to_integer(unsigned(active_inst(35 downto 32)));
 
         imm_val <= std_logic_vector(resize(signed(active_inst(31 downto 0)), XLEN));

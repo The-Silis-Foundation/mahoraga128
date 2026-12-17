@@ -132,7 +132,7 @@ Fitting 8 move slots + 3-bit guards + 4R/1W 64-entry RF indices (with indirect f
 | | `C` | 3rd operand (insert value) | `BINS` (`a[off+:wid] = c[0+:wid]`) |
 | | `TRIG_<OP>` | Shift amount / `BEXT`/`BINS` `[11:6]=width,[5:0]=off` / `PEXT` mask / `SHUFFLE` sel / `ZIP`/`UNZIP` second vector | All 15 ops |
 | **`MUL_DIV`** | `A` | Multiplicand / dividend | All 10 ops (`MUL..REMU`) |
-| | `TRIG_<OP>` | Multiplier / divisor + trigger (non-trapping `DIV`/`REM` on `0` and `INT_MIN/-1`) | All 10 ops |
+| | `TRIG_<OP>` | Multiplier / divisor + trigger (`MUL/MAC/DOT`: 2-cycle; iterative `DIV/REM`: `XLEN+2` cycles, 2-cycle on `0` / `INT_MIN/-1`) | All 10 ops |
 | **`LSU`** | `ADDR` | Base address | All `LD_*` and `ST_*` |
 | | `WDATA` | Store data | `ST_B`, `ST_H`, `ST_W`, `ST_D` |
 | | `TRIG_<OP>` | Signed/unsigned byte offset (`eff = ADDR + offset`) + trigger | All `LD_*` and `ST_*` |

@@ -92,19 +92,23 @@ start:
     MUL0.RES -> r17                     # 2+4+6+8 = 20
     IMM(-17) -> MUL0.A
     IMM(5) -> MUL0.TRIG_DIV
-    NOP
+    REPEAT=16 ; NOP
+    REPEAT=16 ; NOP
     MUL0.RES -> r18                     # -3
     IMM(-17) -> MUL0.A
     IMM(5) -> MUL0.TRIG_REM
-    NOP
+    REPEAT=16 ; NOP
+    REPEAT=16 ; NOP
     MUL0.RES -> r19                     # -2
     IMM(17) -> MUL0.A
     IMM(5) -> MUL0.TRIG_DIVU
-    NOP
+    REPEAT=16 ; NOP
+    REPEAT=16 ; NOP
     MUL0.RES -> r20                     # 3
     IMM(17) -> MUL0.A
     IMM(5) -> MUL0.TRIG_REMU
-    NOP
+    REPEAT=16 ; NOP
+    REPEAT=16 ; NOP
     MUL0.RES -> r21                     # 2
     # Divide-by-zero & INT_MIN / -1
     IMM(42) -> MUL0.A

@@ -242,6 +242,7 @@ package mahoraga_pkg is
 
   -- Helper: evaluate 3-bit guard against current flags
   function eval_guard(g : guard_t; f : flags_t) return boolean;
+  function decode_src_sock(b : natural; s : std_logic_vector(2 downto 0)) return src_socket_t;
 
 end package mahoraga_pkg;
 
@@ -261,5 +262,67 @@ package body mahoraga_pkg is
       when others     => return false;
     end case;
   end function eval_guard;
+
+  function decode_src_sock(b : natural; s : std_logic_vector(2 downto 0)) return src_socket_t is
+  begin
+    case b is
+      when 0 =>
+        case s is
+          when "000" => return SRC_NONE;      when "001" => return SRC_IMM;
+          when "010" => return SRC_RFR0;      when "011" => return SRC_RFR1;
+          when "100" => return SRC_ALU0_RES;  when "101" => return SRC_ALU1_RES;
+          when "110" => return SRC_LSU0_RDATA;when others => return SRC_GCU0_CSR;
+        end case;
+      when 1 =>
+        case s is
+          when "000" => return SRC_NONE;      when "001" => return SRC_IMM;
+          when "010" => return SRC_RFR1;      when "011" => return SRC_RFR2;
+          when "100" => return SRC_ALU0_RES;  when "101" => return SRC_SHIFT0_RES;
+          when "110" => return SRC_LSU1_RDATA;when others => return SRC_GCU0_PC;
+        end case;
+      when 2 =>
+        case s is
+          when "000" => return SRC_NONE;      when "001" => return SRC_IMM;
+          when "010" => return SRC_RFR2;      when "011" => return SRC_RFR3;
+          when "100" => return SRC_ALU1_RES;  when "101" => return SRC_SHIFT0_RES;
+          when "110" => return SRC_MUL0_RES;  when others => return SRC_LSU0_RDATA;
+        end case;
+      when 3 =>
+        case s is
+          when "000" => return SRC_NONE;      when "001" => return SRC_IMM;
+          when "010" => return SRC_RFR0;      when "011" => return SRC_RFR3;
+          when "100" => return SRC_ALU0_RES;  when "101" => return SRC_MUL0_RES;
+          when "110" => return SRC_LSU1_RDATA;when others => return SRC_GCU0_CSR;
+        end case;
+      when 4 =>
+        case s is
+          when "000" => return SRC_NONE;      when "001" => return SRC_IMM;
+          when "010" => return SRC_RFR0;      when "011" => return SRC_RFR1;
+          when "100" => return SRC_ALU0_RES;  when "101" => return SRC_ALU1_RES;
+          when "110" => return SRC_SHIFT0_RES;when others => return SRC_LSU0_RDATA;
+        end case;
+      when 5 =>
+        case s is
+          when "000" => return SRC_NONE;      when "001" => return SRC_IMM;
+          when "010" => return SRC_RFR2;      when "011" => return SRC_RFR3;
+          when "100" => return SRC_ALU0_RES;  when "101" => return SRC_ALU1_RES;
+          when "110" => return SRC_MUL0_RES;  when others => return SRC_LSU1_RDATA;
+        end case;
+      when 6 =>
+        case s is
+          when "000" => return SRC_NONE;      when "001" => return SRC_IMM;
+          when "010" => return SRC_RFR0;      when "011" => return SRC_RFR2;
+          when "100" => return SRC_ALU0_RES;  when "101" => return SRC_SHIFT0_RES;
+          when "110" => return SRC_LSU0_RDATA;when others => return SRC_GCU0_PC;
+        end case;
+      when others =>
+        case s is
+          when "000" => return SRC_NONE;      when "001" => return SRC_IMM;
+          when "010" => return SRC_RFR1;      when "011" => return SRC_RFR3;
+          when "100" => return SRC_ALU1_RES;  when "101" => return SRC_MUL0_RES;
+          when "110" => return SRC_LSU1_RDATA;when others => return SRC_GCU0_CSR;
+        end case;
+    end case;
+  end function decode_src_sock;
 
 end package body mahoraga_pkg;
