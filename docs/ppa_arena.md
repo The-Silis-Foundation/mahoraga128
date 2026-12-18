@@ -107,29 +107,25 @@ Pipelining `PEXT` in `fu_shift_perm.vhd` into a 2-stage chunked 8-bit prefix-but
 
 Compiled locally via `tcecc 2.2-pre --little-endian` (`mahoraga-openasip:local`) -> `tpef_to_mahoraga.py` -> `mahoraga_asm.py`, with `ttasim` (`mahoraga_osal.cc` behavioral OSAL) and `mahoraga_sim.py` both achieving **9/9 bit-exact golden checksums** in both **Plain C (`-O3`)** and **C + Intrinsics (`-O3 -D__MAHORAGA__=1`)**:
 - **`smoke_c.c` (`fib(10)` + `sum_array`):** **14 cycles** (`0.16 µs` @ 85.22 MHz), `0x9369B4BD` — **100% GHDL Lockstep PASS**.
-- **`intrinsics_c.c` (`mhg_pext`, `mhg_swar_add8_sat`, `mhg_dot8`, `mhg_clz`, `mhg_rol`):** **51 cycles** (`0.60 µs` @ 85.22 MHz), `0x651B7FA4` (matches native `gcc`) — **100% GHDL Lockstep PASS**.
+- **`intrinsics_c.c` (`mhg_pext`, `mhg_swar_add8_sat`, `mhg_dot8`, `mhg_clz`, `mhg_rol`):** **49 cycles** (`0.57 µs` @ 85.22 MHz), `0x651B7FA4` (matches native `gcc`) — **100% GHDL Lockstep PASS**.
 - **Per-Kernel Isolated `bench_suite.c` (`-DKERNEL_ID=0..8`, unfolded via `volatile uint32_t g_zero`):**
 
-| Workload | Golden Checksum | `ttasim` Plain C (cyc) | Plain C Lowered (cyc / µs) | `ttasim` Intrinsics (cyc) | `C + Intrinsics` Lowered (cyc / µs) | Hand-Tuned `.s` (cyc / µs) | Lowering Bloat (Plain) | GHDL Lockstep |
+| Workload | Golden Checksum | `ttasim` Plain C (cyc) | Plain C Lowered (cyc / µs) | `ttasim` Intrinsics (cyc) | `C + Intrinsics` Lowered (cyc / µs) | Hand-Tuned `.s` (cyc / µs) | Bloat (Old -> New) | GHDL Lockstep |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`scalar_control`** | `0x5E26A02F` | 623 | **2,181** / 25.59 | 623 | **2,181** / 25.59 | **982** / 11.52 | 3.50× | **PASS (2,181)** |
-| **`fast_math`** | `0xF87F43EC` | 2,888 | **7,390** / 86.72 | 2,888 | **7,390** / 86.72 | **5,345** / 62.72 | 2.56× | **PASS (7,390)** |
-| **`bitmanip_wire`** | `0x9A3321D4` | 26,148 | **101,127** / 1,186.66 | 2,403 | **8,069** / 94.68 | **11,289** / 132.47 | 3.87× | **PASS (8,069 intr)** |
-| **`swar_pixel_blend`** | `0x28ECB71A` | 3,036 | **11,260** / 132.13 | 730 | **2,297** / 26.95 | **2,312** / 27.13 | 3.71× | **PASS (both)** |
-| **`swar_fir16`** | `0x3B8038A1` | 537 | **1,627** / 19.09 | 537 | **1,627** / 19.09 | **1,253** / 14.70 | 3.03× | **PASS (1,627)** |
-| **`crypto_chacha`** | `0x9F8E8DF5` | 774 | **1,425** / 16.72 | 774 | **1,425** / 16.72 | **762** / 8.94 | 1.84× | **PASS (1,425)** |
-| **`int8_gemm8x8`** | `0x53E18282` | 5,935 | **27,643** / 324.37 | 5,935 | **27,643** / 324.37 | **7,652** / 89.79 | 4.66× | **PASS (27,643)** |
-| **`int8_gemm32x32`** | `0xFFC3F76F` | 264,031 | **1,345,363** / 15,786.94 | 264,031 | **1,345,363** / 15,786.94 | **205,476** / 2,411.12 | 5.10× | Sim (`mahoraga_sim`) |
-| **`fp32_matmul8x8`** | `0x8FA985FD` | 80,905 | **297,477** / 3,490.69 | 73,795 | **264,091** / 3,098.93 | **101,042** / 1,185.66 | 3.68× | Sim (`mahoraga_sim`) |
+| **`scalar_control`** | `0x5E26A02F` | 623 | **1,529** / 17.94 | 623 | **1,529** / 17.94 | **982** / 11.52 | 3.50× -> **2.45×** | **PASS (1,529)** |
+| **`fast_math`** | `0xF87F43EC` | 2,888 | **5,689** / 66.76 | 2,888 | **5,689** / 66.76 | **5,345** / 62.72 | 2.56× -> **1.97×** | **PASS (5,689)** |
+| **`bitmanip_wire`** | `0x9A3321D4` | 26,148 | **69,179** / 811.77 | 2,403 | **4,858** / 57.01 | **11,289** / 132.47 | 3.87× -> **2.65×** | **PASS (4,858 intr)** |
+| **`swar_pixel_blend`** | `0x28ECB71A` | 3,036 | **7,601** / 89.19 | 730 | **1,713** / 20.10 | **2,312** / 27.13 | 3.71× -> **2.50×** | **PASS (both)** |
+| **`swar_fir16`** | `0x3B8038A1` | 537 | **1,363** / 15.99 | 601 | **1,363** / 15.99 | **1,253** / 14.70 | 3.03× -> **2.54×** | **PASS (both)** |
+| **`crypto_chacha`** | `0x9F8E8DF5` | 774 | **997** / 11.70 | 536 | **719** / 8.44 | **762** / 8.94 | 1.84× -> **1.29×** | **PASS (both)** |
+| **`int8_gemm8x8`** | `0x53E18282` | 5,935 | **18,207** / 213.65 | 3,250 | **10,081** / 118.29 | **7,652** / 89.79 | 4.66× -> **3.07×** | **PASS (both)** |
+| **`int8_gemm32x32`** | `0xFFC3F76F` | 264,031 | **851,439** / 9,991.07 | 92,002 | **340,441** / 3,994.85 | **205,476** / 2,411.12 | 5.10× -> **3.22×** | Sim (`mahoraga_sim`) |
+| **`fp32_matmul8x8`** | `0x8FA985FD` | 80,905 | **225,285** / 2,643.57 | 73,795 | **201,351** / 2,362.72 | **101,042** / 1,185.66 | 3.68× -> **2.78×** | Sim (`mahoraga_sim`) |
 
-- **Where the Lowering Bloat Comes From (`swar_pixel_blend` Plain C Profile):**
-  - Raw `tcecc` `.tpef`: **92** parallel VLIW/TTA cycles (**3,036** `ttasim` cycles).
-  - Lowered Mahoraga `k3_plain.s`: **235** bundles (**11,260** `mahoraga_sim` cycles = **3.71×**):
-    - **42 bundles** (`14 × 3` cycles): `ALU1` `BOOL_RF` guard materialization (`ALU1.TRIG_AND` + 2 `NOP`s).
-    - **27 bundles**: single-move in-flight FU result preservation (`save_after_trig` -> `r48..r57`).
-    - **46 total `NOP` bundles**: 28 from `ALU1` guard latency + 18 from branch delay slots / FU latencies.
-    - **56 split bundles**: multi-immediate (>21-bit) spills, `RFW0` 1-write-port contention, and `.GT`/`.GTU` operand-swap splits.
-- **VHDL-to-ADF Sync (`idf_compiler_maker.py`):** All 13 top-level parameters (`XLEN`, `NUM_BUSES`, `RF_NUM_REGS`, `RF_READ_PORTS`, `RF_WRITE_PORTS`, `N_ALU_SWAR`, `N_LSU`, `N_SHIFT_PERM`, `N_MUL_DIV`, `FU_DIV_EN`, `SWAR_NIBBLE_EN`, `RF_INDIRECT_EN`, `FU_AMO_EN`/`FPU`) are dynamically parsed from `rtl/core/mahoraga_pkg.vhd`; `bus_mask_t` (`BUS_MASK_ALL`) and per-FU cycle latencies (`ALU`/`SHIFT`/`MUL`=2, `PEXT`=3, `LSU`=3/2, `GCU`=1 delay slot) are derived from `mahoraga_core.vhd`/`fu_*.vhd`. Note that `C + Intrinsics` on `swar_pixel_blend` (**2,297 cyc**) and `bitmanip_wire` (**8,069 cyc**) already **beats** the hand-tuned `.s` baselines (**2,312** and **11,289 cyc**) thanks to `tcecc`'s loop unrolling and instruction scheduling!
+- **Before vs. After Lowering Bloat (`swar_pixel_blend` Plain C, 92 `.tpef` cycles):**
+  - **Before (`3.71×`):** **235** bundles (`11,260` cycles) — **42** `ALU1` guard bundles (14 setups), **27** `save_after_trig` bundles, **46** total `NOP`s, **56** split bundles.
+  - **After (`2.50×`, `-29.4%` bundles / `-32.5%` cycles):** **166** bundles (`7,601` cycles) — **33** `ALU1` guard bundles (11 setups via Pass A redundant-guard elimination), **7** `save_trig` moves (via fixed-point liveness pruning + `normal_producers` check), **40** total `NOP`s (Pass C `ALU1` NOP filling), and backtracking `RFR0..RFR3` + Pass B straight-line merging.
+- **VHDL-to-ADF Sync (`idf_compiler_maker.py`):** All 13 top-level parameters (`XLEN`, `NUM_BUSES`, `RF_NUM_REGS`, `RF_READ_PORTS`, `RF_WRITE_PORTS`, `N_ALU_SWAR`, `N_LSU`, `N_SHIFT_PERM`, `N_MUL_DIV`, `FU_DIV_EN`, `SWAR_NIBBLE_EN`, `RF_INDIRECT_EN`, `FU_AMO_EN`/`FPU`) are dynamically parsed from `rtl/core/mahoraga_pkg.vhd`. Note that `C + Intrinsics` now **beats** the hand-tuned `.s` baselines on **`crypto_chacha` (`719` vs. `762` cyc)**, **`swar_pixel_blend` (`1,713` vs. `2,312` cyc)**, and **`bitmanip_wire` (`4,858` vs. `11,289` cyc)**, and `mhg_dot8` accelerates compiled **`int8_gemm32x32` by `2.50×`** (`851k -> 340k` cycles)!
 
 ---
 

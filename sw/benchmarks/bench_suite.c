@@ -165,6 +165,15 @@ uint32_t bench_swar_pixel_blend(void) {
 uint32_t bench_swar_fir16(void) {
     uint32_t z = g_zero;
     uint32_t chk = 0x87654321U ^ z;
+#ifdef __MAHORAGA__
+    const uint32_t coeffs = (uint32_t)(uint8_t)17U | ((uint32_t)(uint8_t)(int8_t)-9 << 8U);
+    for (uint32_t i = 0U; i < 32U + z; i++) {
+        uint32_t s0 = ((i * 13U) & 0xFFU) ^ 0x80U;
+        uint32_t s1 = ((i * 29U) & 0xFFU) ^ 0x80U;
+        int32_t y = mhg_dot8(s0 | (s1 << 8U), coeffs) + 512;
+        chk = bench_mix32(chk, (uint32_t)y);
+    }
+#else
     for (uint32_t i = 0U; i < 32U + z; i++) {
         int16_t x0 = (int16_t)((i * 13U) & 0xFFU) - 64;
         int16_t x1 = (int16_t)((i * 29U) & 0xFFU) - 64;
@@ -172,11 +181,18 @@ uint32_t bench_swar_fir16(void) {
         int32_t y = (int32_t)x0 * (int32_t)c0 + (int32_t)x1 * (int32_t)c1;
         chk = bench_mix32(chk, (uint32_t)y);
     }
+#endif
     return chk;
 }
 
 // 5. Crypto / Hash: ChaCha20 quarter-round mixing
-static inline uint32_t rotl32(uint32_t x, uint32_t n) { return (x << n) | (x >> (32U - n)); }
+static inline uint32_t rotl32(uint32_t x, uint32_t n) {
+#ifdef __MAHORAGA__
+    return mhg_rol(x, n);
+#else
+    return (x << n) | (x >> (32U - n));
+#endif
+}
 
 uint32_t bench_crypto_chacha_mix(void) {
     uint32_t z = g_zero;
@@ -192,22 +208,42 @@ uint32_t bench_crypto_chacha_mix(void) {
 
 // 6. INT8 Tiled GEMM (8x8 and 32x32)
 uint32_t bench_int8_gemm_sz(uint32_t N) {
-    static int8_t A[32][32];
-    static int8_t B[32][32];
+    static int8_t A[32][32] __attribute__((aligned(4)));
+    static int8_t B[32][32] __attribute__((aligned(4)));
     static int32_t C[32][32];
+#ifdef __MAHORAGA__
+    static int8_t B_T[32][32] __attribute__((aligned(4)));
+#endif
     N += g_zero;
     for (uint32_t r = 0U; r < N; r++) {
         for (uint32_t c = 0U; c < N; c++) {
-            A[r][c] = (int8_t)(((int32_t)(r * 3U + c) & 0x1F) - 16);
-            B[r][c] = (int8_t)(((int32_t)(r + c * 5U) & 0x1F) - 16);
+            int8_t a = (int8_t)(((int32_t)(r * 3U + c) & 0x1F) - 16);
+            int8_t b = (int8_t)(((int32_t)(r + c * 5U) & 0x1F) - 16);
+            A[r][c] = a;
+            B[r][c] = b;
+#ifdef __MAHORAGA__
+            B_T[c][r] = b;
+#endif
         }
     }
     for (uint32_t r = 0U; r < N; r++) {
+#ifdef __MAHORAGA__
+        const uint32_t *ap = (const uint32_t *)&A[r][0];
+        for (uint32_t c = 0U; c < N; c++) {
+            const uint32_t *bp = (const uint32_t *)&B_T[c][0];
+            int32_t acc = 0;
+            for (uint32_t k = 0U; k < (N >> 2U); k++) {
+                acc += mhg_dot8(ap[k], bp[k]);
+            }
+            C[r][c] = acc;
+        }
+#else
         for (uint32_t c = 0U; c < N; c++) {
             int32_t acc = 0;
             for (uint32_t k = 0U; k < N; k++) acc += (int32_t)A[r][k] * (int32_t)B[k][c];
             C[r][c] = acc;
         }
+#endif
     }
     uint32_t chk = 0xCAFE0000U;
     for (uint32_t r = 0U; r < N; r++)
