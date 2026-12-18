@@ -1,14 +1,26 @@
-# Mahoraga v0 OpenASIP Compiler Bridge (`sw/compiler/`)
+# Mahoraga v0.4 OpenASIP Compiler Bridge (`sw/compiler/`)
 
-## 1. Flow Overview
-[`idf_compiler_maker.py`](idf_compiler_maker.py) parses [`../../rtl/core/mahoraga_pkg.vhd`](../../rtl/core/mahoraga_pkg.vhd) and generates OpenASIP machine descriptions in `build/compiler/`:
-- `mahoraga.opp`: Custom Operation Set XML (`PEXT`, `BEXT`, `BINS`, `SWAR_ADD8_SAT`, `SWAR_ADD16_SAT`, `SWAR_CMP_EQ8`, `ZIP`, `UNZIP`, `POPCNT`, `CLZ`, `DOT8`, `MAC`)
-- `mahoraga.adf`: Architecture Description File (buses, sockets, `RF_SHARED`, `BOOL_RF`, `IMM_UNIT`, `"data"`/`"instructions"` address spaces, `GCU`, and Mahoraga Pass 2 FU latencies)
-- `mahoraga.idf`: Implementation Definition File mapping FUs/RFs to VHDL entities
-- `mahoraga_config.json`: Parsed hardware generic snapshot
+## 1. Local OpenASIP Toolchain Bring-Up (Docker)
+Build the local OpenASIP (`tcecc`, `tcedisasm`, `ttasim`) container image once:
+```bash
+docker build -t mahoraga-openasip:local -f tools/docker/openasip.Dockerfile tools/docker/
+```
+All compiler commands automatically wrap `tcecc`/`tcedisasm` via [`openasip_run.sh`](openasip_run.sh) (using native binaries if installed, or `mahoraga-openasip:local` otherwise).
 
-## 2. Global `LANE` & `.tpef` Lowering Contract (`tpef_to_mahoraga.py`)
-OpenASIP's `tcecc` (LLVM backend) schedules operations onto `.adf` FUs and emits standard `.tpef` (Transport Program Exchange Format) binaries rather than Mahoraga's custom 128-bit `FMT=00/01/10` bundle encoding.
-The upcoming `tpef_to_mahoraga.py` lowerer bridges `.tpef` to Mahoraga 128-bit hex bundles with two key rules:
-1. **Bundle Packing:** Maps `.tpef` moves onto `FMT=00` (6-move + 21b IMM), `FMT=01` (8-move + `IMM_LUT`), or `FMT=10` (5-move + 32b IMM) and decouples RF indices into `[118:84]`.
-2. **Global `LANE` Conflict Resolution:** Because `Mahoraga v0` uses a **bundle-wide** `LANE[1:0]` header (`1x32`, `2x16`, `4x8`, `8x4`), if `tcecc` schedules a `4x8` SWAR op (`SWAR_ADD8_SAT`, `SWAR_CMP_EQ8`) and a `1x32` scalar op (`ADD`, `SUB`) in the same `.tpef` cycle, `tpef_to_mahoraga.py` MUST detect the mixed-`LANE` conflict and split the conflicting move into a subsequent Mahoraga bundle with the appropriate `LANE` setting.
+## 2. End-to-End C/C++ Build Commands
+```bash
+make compiler-gen    # Parse rtl/core/mahoraga_pkg.vhd -> build/compiler/mahoraga.{opp,adf,idf,json}
+make compiler-smoke  # Compile & lower examples/smoke_c.c + examples/intrinsics_c.c -> .s + .hex
+make compiler-bench  # Compile & lower sw/benchmarks/bench_suite.c (Plain C -O3 & -D__MAHORAGA__=1)
+```
+Or invoke directly:
+```bash
+python3 sw/compiler/idf_compiler_maker.py --compile path/to/app.c -o build/app -O3 [--intrinsics]
+```
+
+## 3. Architecture & `.tpef` Lowering Contract ([`tpef_to_mahoraga.py`](tpef_to_mahoraga.py))
+- **ADF/OPP Generation ([`idf_compiler_maker.py`](idf_compiler_maker.py)):** Emits `mahoraga.opp` (`PEXT`, `BEXT`, `BINS`, `SWAR_ADD8_SAT`, `SWAR_ADD16_SAT`, `SWAR_CMP_EQ8`, `ZIP`, `UNZIP`, `ROL`, `ROR`, `POPCNT`, `CLZ`, `DOT8`, `MAC`) and `mahoraga.adf` matching `Mahoraga v0.4` latencies (`PEXT` = 3 cycles, `ALU_SWAR`/`SHIFT_PERM`/`MUL_DIV` mul = 2 cycles, iterative `DIV`/`MOD` = `XLEN+2` cycles, `LSU` load = 3 cycles).
+- **Bundle Packing & Bus Spill:** Maps `tcedisasm -s` parallel moves onto `FMT=00/01/10`, spills >21-bit immediates and cross-bus hops (e.g. `SHIFT0.RES -> ALU0.TRIG_*`) via scratchpad registers (`r61..`), and extracts `.data`/`.rodata` `DA` sections into 32-bit DMEM hex.
+- **Delay-Slot & `GCU.ra` Lowering:** Reorders OpenASIP's 1 delay slot before `JUMP`/`CALL` (preserving FU latency with `NOP`s) to match Mahoraga's 0-delay-slot fetch squash, and maps `GCU.ra` via `CSR_RD(0x02)` / shadow `r58`.
+- **Global `LANE` Conflict Resolution:** Splits cycles mixing incompatible `LANE` widths (`1x32`, `2x16`, `4x8`) into consecutive bundles while remapping all label and numeric branch targets.
+- **`BOOL_RF` Guard Materialization:** Reserves `ALU1` in the `.adf` to materialize `BOOL_RF.0/1` (`r62`/`r63`) into `Z`/`NZ` flags without clobbering `ALU0` in-flight results.

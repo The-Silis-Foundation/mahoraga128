@@ -19,19 +19,24 @@ static inline uint32_t sf_mul(uint32_t a, uint32_t b) {
     if (ea == 0U || eb == 0U) return s;
     uint32_t ma = (a & 0x7FFFFFU) | 0x800000U;
     uint32_t mb = (b & 0x7FFFFFU) | 0x800000U;
-    uint64_t prod = (uint64_t)ma * (uint64_t)mb; // 48-bit
+    uint32_t a0 = ma & 0xFFFU, a1 = ma >> 12U;
+    uint32_t b0 = mb & 0xFFFU, b1 = mb >> 12U;
+    uint32_t p00 = a0 * b0;
+    uint32_t p01 = a0 * b1 + a1 * b0 + (p00 >> 12U);
+    uint32_t lo24 = (p00 & 0xFFFU) | ((p01 & 0xFFFU) << 12U);
+    uint32_t hi24 = a1 * b1 + (p01 >> 12U); // bits [47:24]
     int32_t exp = (int32_t)ea + (int32_t)eb - 127;
     uint32_t mant;
-    if ((prod >> 47U) & 1ULL) {
+    if ((hi24 >> 23U) & 1U) {
         exp += 1;
-        uint32_t guard = (uint32_t)((prod >> 23U) & 1ULL);
-        uint32_t sticky = ((prod & 0x7FFFFFULL) != 0ULL) ? 1U : 0U;
-        mant = (uint32_t)(prod >> 24U);
+        uint32_t guard = (lo24 >> 23U) & 1U;
+        uint32_t sticky = ((lo24 & 0x7FFFFFU) != 0U) ? 1U : 0U;
+        mant = hi24;
         if (guard && (sticky || (mant & 1U))) mant++;
     } else {
-        uint32_t guard = (uint32_t)((prod >> 22U) & 1ULL);
-        uint32_t sticky = ((prod & 0x3FFFFFULL) != 0ULL) ? 1U : 0U;
-        mant = (uint32_t)(prod >> 23U);
+        uint32_t guard = (lo24 >> 22U) & 1U;
+        uint32_t sticky = ((lo24 & 0x3FFFFFU) != 0U) ? 1U : 0U;
+        mant = ((hi24 & 0x7FFFFFU) << 1U) | (lo24 >> 23U);
         if (guard && (sticky || (mant & 1U))) mant++;
     }
     if (mant >= 0x1000000U) { mant >>= 1U; exp += 1; }
@@ -230,6 +235,18 @@ uint32_t bench_fp32_matmul8x8(void) {
 }
 
 int main(void) {
+#ifdef __TCE__
+    volatile uint32_t *mhg_out = (volatile uint32_t *)0x80000000U;
+    uint32_t c1  = bench_scalar_control();   mhg_out[0] = c1;
+    uint32_t c2  = bench_fast_math();        mhg_out[1] = c2;
+    uint32_t c3  = bench_bitmanip_wire();    mhg_out[2] = c3;
+    uint32_t c4a = bench_swar_pixel_blend(); mhg_out[3] = c4a;
+    uint32_t c4b = bench_swar_fir16();       mhg_out[4] = c4b;
+    uint32_t c5  = bench_crypto_chacha_mix();mhg_out[5] = c5;
+    uint32_t c6a = bench_int8_gemm_sz(8U);   mhg_out[6] = c6a;
+    uint32_t c6b = bench_int8_gemm_sz(32U);  mhg_out[7] = c6b;
+    uint32_t c7  = bench_fp32_matmul8x8();   mhg_out[8] = c7;
+#else
     uint32_t c1 = bench_scalar_control();
     uint32_t c2 = bench_fast_math();
     uint32_t c3 = bench_bitmanip_wire();
@@ -239,6 +256,7 @@ int main(void) {
     uint32_t c6a = bench_int8_gemm_sz(8U);
     uint32_t c6b = bench_int8_gemm_sz(32U);
     uint32_t c7 = bench_fp32_matmul8x8();
+#endif
 
 #ifdef __HOST_BENCH__
     printf("scalar_control   : 0x%08X\n", c1);

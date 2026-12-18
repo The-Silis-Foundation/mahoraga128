@@ -13,7 +13,8 @@ entity tb_mahoraga is
     G_IMEM_FILE  : string  := "build/test_smoke.hex";
     G_DMEM_FILE  : string  := "";
     G_TRACE_FILE : string  := "build/rtl_trace.txt";
-    G_MAX_CYCLES : natural := 2000
+    G_MAX_CYCLES : natural := 2000;
+    G_IMEM_ADDR_W : natural := 10
   );
 end entity tb_mahoraga;
 
@@ -41,7 +42,7 @@ begin
     generic map (
       INT_IMEM_EN    => true,
       INT_DMEM_EN    => true,
-      IMEM_ADDR_W    => 10,
+      IMEM_ADDR_W    => G_IMEM_ADDR_W,
       DMEM_ADDR_W    => 12,
       IMEM_INIT_FILE => G_IMEM_FILE,
       DMEM_INIT_FILE => G_DMEM_FILE

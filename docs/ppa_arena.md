@@ -103,7 +103,30 @@ Pipelining `PEXT` in `fu_shift_perm.vhd` into a 2-stage chunked 8-bit prefix-but
 
 ---
 
-## 7. Candid Takeaways
+## 7. 3-Tier Mahoraga Compiler Efficiency (`tcecc` OpenASIP vs. Hand-Tuned `.s`)
+
+Compiled locally via `tcecc 2.2-pre` (`mahoraga-openasip:local`) -> `tpef_to_mahoraga.py` -> `mahoraga_asm.py`, and verified in GHDL (`--std=08`) vs. `mahoraga_sim.py` lockstep:
+- **`smoke_c.c` (`fib(10)` + `sum_array`):** **13 cycles** (`0.15 µs` @ 85.22 MHz), `0x9369B4BD` — **100% GHDL Lockstep PASS**.
+- **`intrinsics_c.c` (`mhg_pext`, `mhg_swar_add8_sat`, `mhg_dot8`, `mhg_clz`, `mhg_rol`):** **48 cycles** (`0.56 µs` @ 85.22 MHz), `0x651B7FA4` (matches native `gcc`) — **100% GHDL Lockstep PASS**.
+- **`bench_suite.c` (60,000-cycle GHDL Lockstep PASS on `bench_plain`):**
+
+| Workload | Golden Checksum | Plain C (`-O3`, cyc / µs) | `C + Intrinsics` (`-O3`, cyc / µs) | Hand-Tuned `.s` (cyc / µs) | Plain C / Hand-Tuned |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`fast_math`** | `0xF87F43EC` | **PASS** (819* / 9.61) | **PASS** (842* / 9.88) | 5,345 / 62.72 | *Clang `-O3` folded* |
+| **`swar_pixel_blend`** | `0x28ECB71A` | **PASS** (49,555 / 581.50) | Lowering fail (`0x0B3C6C0B`) | **2,312** / **27.13** | **21.43×** |
+| **`swar_fir16`** | `0x3B8038A1` | **PASS** (50,381* / 591.19) | **PASS** (2,005* / 23.53) | 1,253 / 14.70 | *Clang `-O3` folded* |
+| **`crypto_chacha`** | `0x9F8E8DF5` | **PASS** (50,379* / 591.16) | **PASS** (2,003* / 23.49) | 762 / 8.94 | *Clang `-O3` folded* |
+| **`scalar_control`** | `0x5E26A02F` | Lowering fail (`0xFDE473B1`) | Lowering fail (`0x7A17E534`) | **982** / **11.52** | — |
+| **`bitmanip_wire`** | `0x9A3321D4` | Lowering fail (`0xE6D6C57E`) | Lowering fail (`0x28E9DCBA`) | **11,289** / **132.47** | — |
+| **`int8_gemm8x8`** | `0x53E18282` | Timeout (>1.5M cyc) | Timeout (>3.0M cyc) | **7,652** / **89.79** | — |
+| **`int8_gemm32x32`** | `0xFFC3F76F` | Timeout (>1.5M cyc) | Timeout (>3.0M cyc) | **205,476** / **2,411.12** | — |
+| **`fp32_matmul8x8`** | `0x8FA985FD` | Timeout (>1.5M cyc) | Timeout (>3.0M cyc) | **101,042** / **1,185.66** | — |
+
+*\*Cumulative cycle timestamp in monolithic `bench_suite.c`; Clang `-O3` constant-folded these deterministic kernels at compile time. Remaining workloads hit a `BOOL_RF` multi-cycle split/guard-hazard limitation in `tpef_to_mahoraga.py` when `tcecc` schedules complex unrolled conditional branches.*
+
+---
+
+## 8. Candid Takeaways
 1. **Wall-Clock Reality at `85.22 MHz`:** `Mahoraga v0.4` now beats **all 3 RV32IM contenders in wall-clock µs** on **`bitmanip_wire` (`5.37×` vs. PicoRV32, `12.13×` vs. NEORV32)**, **`swar_pixel_blend` (`5.05×` vs. PicoRV32, `16.36×` vs. NEORV32)**, **`swar_fir16` (`1.19×–1.99×`)**, **`crypto_chacha` (`1.49×–3.83×`)**, and **`fp32_matmul8x8` (`1.33×–2.49×`)**, while `GEMMrv32`'s dedicated 8×8 systolic CFS retains the crown on dense `int8_gemm` (`2.91×` at `32×32`).
 2. **Silicon Validation:** On real Nexys A7-100T silicon @ 50.00 MHz, `Mahoraga v0.4` passed 5/5 workloads (`992` to `101,052` cycles) with exact golden checksums and **0** timing violations (`WNS = +0.280 ns`).
 3. **RV32IM Software Emulator (`sw/emulators/rv32i_emu.s`):** Runs GCC `-O2` `scalar_control` to exact `0x5E26A02F` in **23,944 host cycles** (**65.60 HCPI**).

@@ -5,7 +5,7 @@
 
 #include <stdint.h>
 
-#if defined(__MAHORAGA__) || defined(__TCE__)
+#if defined(__MAHORAGA__)
 
 #define mhg_pext(val, mask)          ({ uint32_t _r; _TCE_PEXT((val), (mask), _r); _r; })
 #define mhg_bext(val, off_wid)       ({ uint32_t _r; _TCE_BEXT((val), (off_wid), _r); _r; })
@@ -15,6 +15,8 @@
 #define mhg_dot8(a, b)               ({ int32_t  _r; _TCE_DOT8((a), (b), _r); _r; })
 #define mhg_popcnt(a)                ({ uint32_t _r; _TCE_POPCNT((a), _r); _r; })
 #define mhg_clz(a)                   ({ uint32_t _r; _TCE_CLZ((a), _r); _r; })
+#define mhg_rol(a, sh)               ({ uint32_t _r; _TCE_ROL((a), (sh), _r); _r; })
+#define mhg_ror(a, sh)               ({ uint32_t _r; _TCE_ROR((a), (sh), _r); _r; })
 
 #else
 
@@ -104,6 +106,16 @@ static inline uint32_t mhg_clz(uint32_t a) {
         c++;
     }
     return c;
+}
+
+static inline uint32_t mhg_rol(uint32_t a, uint32_t sh) {
+    sh &= 31U;
+    return sh ? ((a << sh) | (a >> (32U - sh))) : a;
+}
+
+static inline uint32_t mhg_ror(uint32_t a, uint32_t sh) {
+    sh &= 31U;
+    return sh ? ((a >> sh) | (a << (32U - sh))) : a;
 }
 
 #endif // __MAHORAGA__ || __TCE__

@@ -1,53 +1,120 @@
-# Mahoraga v0 — Platform-Independent VHDL-2008 TTA-SWAR Processor
+<p align="center">
+  <img src="docs/figures/MahoragaBanner.png" alt="Mahoraga TTA-SWAR Processor Banner" width="680">
+</p>
 
-**Mahoraga** is a flat, coarse-grained, reprogrammable **Transport Triggered Architecture (TTA)** processor with native **SWAR (SIMD Within A Register)** capabilities, implemented in **100% vendor-independent VHDL-2008**. Rather than hardcoding foreign-ISA decoders in hardware, Mahoraga exposes fundamental primitive functional units (`ALU_SWAR`, `SHIFT_PERM`, `MUL_DIV`, `LSU`, `GCU`) over a flat home-bus fabric so guest ISAs (RV32, 6502, etc.) and data-parallel kernels can be adapted in software.
+# The Mahoraga TTA-SWAR Processor
 
----
+[![Architecture Spec](https://img.shields.io/badge/Architecture%20Spec-Markdown-ffbd00?longCache=true&style=flat&colorA=273274)](docs/mahoraga_spec.md)
+[![128-bit Encoding](https://img.shields.io/badge/128--bit%20Encoding-Markdown-ffbd00?longCache=true&style=flat&colorA=273274)](docs/encoding.md)
+[![PPA Arena](https://img.shields.io/badge/PPA%20Arena-Markdown-ffbd00?longCache=true&style=flat&colorA=273274)](docs/ppa_arena.md)
+[![Compiler Guide](https://img.shields.io/badge/Compiler%20Guide-Markdown-ffbd00?longCache=true&style=flat&colorA=273274)](sw/compiler/README.md)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg?longCache=true&style=flat)](LICENSE)
+\
+![VHDL-2008](https://img.shields.io/badge/HDL-VHDL--2008-2ea44f?longCache=true&style=flat-square)
+![Vendor Independent](https://img.shields.io/badge/Portability-Vendor--Independent-2ea44f?longCache=true&style=flat-square)
+![TTA-SWAR](https://img.shields.io/badge/Architecture-TTA--SWAR-2ea44f?longCache=true&style=flat-square)
+![OpenASIP](https://img.shields.io/badge/Compiler-OpenASIP%20%2B%20GHDL-2ea44f?longCache=true&style=flat-square)
 
-## Architecture Overview
+**Mahoraga** is a flat, coarse-grained, reprogrammable **Transport Triggered Architecture (TTA)** processor with native **SWAR (SIMD Within A Register)** capabilities, written in **100% vendor-independent VHDL-2008**. Rather than hardcoding foreign-ISA decoders in hardware, Mahoraga exposes fundamental primitive functional units (`ALU_SWAR`, `SHIFT_PERM`, `MUL_DIV`, `LSU`, `GCU`) over an 8-bus home-bus transport fabric—enabling high-ILP signal/bit-manipulation kernels and software-emulated guest ISAs (`RV32I`, `6502`, etc.) from a single clean IP core.
 
-```text
-                    +-------------------------------------------+
-                    |   128-bit Bundle Fetch & Decode (IF/EX)   |
-                    |  FMT | LANE | REPEAT | HALT | RF_IDX[35]  |
-                    +---------------------+---------------------+
-                                          |
-   +--------------------------------------v--------------------------------------+
-   |              8-Bus Flat Home-Bus Transport Fabric (BUS0..BUS7)              |
-   |  (Per-bus local 3b SRC & 3..5b DST maps, 3b Guards, bus_mask_t pruning)     |
-   +--+----------+------------+--------------+-----------+-----------+--------+--+
-      |          |            |              |           |           |        |
-  +---v---+  +---v----+  +----v-----+  +-----v----+  +---v---+  +----v----+ +-v---+
-  |  RF   |  | 2x ALU |  |  SHIFT   |  | MUL_DIV  |  |2x LSU |  |   GCU   | | CSR |
-  | 64x   |  |  SWAR  |  |  PERM    |  | MUL/MAC/ |  | AGU + |  | PC/JMP  | |MFEAT|
-  | XLEN  |  | 1x/2x/ |  |  PEXT    |  | DOT/DIV/ |  | ready |  | REPEAT  | |SINK |
-  | 4R/1W |  | 4x/8x  |  | BEXT/CLZ |  |   REM    |  |  err  |  | TBL_JMP | |STAT |
-  +-------+  +--------+  +----------+  +----------+  +---+---+  +---------+ +-----+
-                                                         |
-  imem_req_t / imem_rsp_t <------------------------------+--> dmem_req_arr_t / rsp
-       (Strictly Memory-Free Core Boundary; Pluggable BRAM / AXI4 / Wishbone)
+```mermaid
+%%{init: {'flowchart': {'curve': 'stepAfter'}}}%%
+flowchart TB
+    IMEM["External IMEM\n(imem_req / imem_rsp)"]
+    IF["Bundle Fetch & Decode\n(128-bit TTA-SWAR)"]
+    BUS["Flat Transport Bus Fabric\n(Parameterized N Buses)"]
+
+    IMEM <--> IF --> BUS
+
+    subgraph FUs["Registered Functional Units & Shared RF"]
+        direction LR
+        RF["Shared RF\n(64xXLEN, 4R/1W)"]
+        ALU["ALU_SWAR\n(Scalar & SWAR)"]
+        SHF["SHIFT_PERM\n(PEXT, BEXT, CLZ)"]
+        MUL["MUL_DIV\n(MUL, MAC, DIV)"]
+        LSU["LSU\n(Load / Store)"]
+        GCU["GCU & CSRs\n(PC, REPEAT, JUMP)"]
+    end
+
+    BUS <--> RF
+    BUS <--> ALU
+    BUS <--> SHF
+    BUS <--> MUL
+    BUS <--> LSU
+    BUS <--> GCU
+
+    DMEM["External DMEM\n(dmem_req / dmem_rsp)"]
+    LSU <--> DMEM
 ```
 
+### Key Highlights
+
+- [x] **100% vendor-independent VHDL-2008:** zero Xilinx/Altera/Gowin/ASIC primitives, macros, or board wrappers inside the core
+- [x] **Strictly memory-free core boundary:** clean `imem_req_t`/`imem_rsp_t` and `dmem_req_arr_t`/`dmem_rsp_arr_t` records with `ready`/`err` stalls
+- [x] **8-bus flat TTA datapath:** strictly registered FU boundaries (zero combinational bus-to-bus paths) with `bus_mask_t` socket pruning
+- [x] **Native SWAR & bit-manipulation:** global `LANE` (`1×32`, `2×16`, `4×8`) partitioning, saturating arithmetic, 2-stage `PEXT`, `BEXT`/`BINS`, `ZIP`/`UNZIP`, `CLZ`, `POPCNT`, `DOT`
+- [x] **Software-adaptable guest ISAs:** runtime packed 5-bit `RF_IND` indirect register indexing, `CSR_RF_SINK` zero-sink, and `GCU.TBL_JUMP` threaded dispatch
+- [x] **Cycle-exact verification:** GHDL (`--std=08`) vs. Python golden simulator lockstep (`test_smoke.s` 55 cyc, `test_hardening.s` 237 cyc, 6/6 generic sweep incl. `XLEN=64`)
+- [x] **Silicon-proven:** synthesized, placed, routed, and verified on real **Digilent Nexys A7-100T** (`xc7a100tcsg324-1`) hardware via Vivado JTAG VIO
+
+### Ecosystem
+
+- :white_check_mark: **GHDL (`--std=08`) + Python Lockstep:** `make test` verifies cycle-by-cycle equality on PC, retired moves, RF writes, flags, and TDP DMEM writes.
+- :gear: **Table-Driven Assembler & Golden Sim:** [mahoraga_asm.py](tools/asm/mahoraga_asm.py) + [mahoraga_sim.py](sim/golden/mahoraga_sim.py) + [trace_diff.py](tools/trace_diff.py).
+- :wrench: **OpenASIP (`tcecc`) Compiler Bridge:** [idf_compiler_maker.py](sw/compiler/idf_compiler_maker.py) parses [mahoraga_pkg.vhd](rtl/core/mahoraga_pkg.vhd) to emit `.adf`/`.opp`/`.idf`, paired with [mahoraga_intrinsics.h](sw/compiler/mahoraga_intrinsics.h) and [openasip.Dockerfile](tools/docker/openasip.Dockerfile).
+- :crossed_swords: **4-Core PPA Fighting Arena:** head-to-head cycle, Vivado 2024.2 post-P&R, and Nexys A7-100T silicon comparison against **PicoRV32**, **NEORV32**, and **GEMMrv32** in [docs/ppa_arena.md](docs/ppa_arena.md).
+- :recycle: **Software Guest Emulators:** [rv32i_emu.s](sw/emulators/rv32i_emu.s) executes real GCC `-O2` RV32I binaries on Mahoraga without any hardware RISC-V decoder.
+- :label: **Release History:** documented in [CHANGELOG.md](CHANGELOG.md).
+
 ---
 
-## Locked `v0` Baseline & Verification Status
-- **Baseline:** `XLEN=32` (generic-tested to `64`), `NUM_BUSES=8`, `INST_WIDTH=128`, `RF_NUM_REGS=64` (`4R/1W`, packed `RF_IND`, `CSR_RF_SINK`), `2× ALU_SWAR`, `1× SHIFT_PERM`, `1× MUL_DIV` (`FU_DIV_EN=true`), `2× LSU`, `1× GCU`.
-- **GHDL (`--std=08`) Lockstep Verification:**
-  - `test_smoke.s`: **55 cycles** — 100% cycle-exact lockstep vs. `mahoraga_sim.py`
-  - `test_hardening.s`: **237 cycles** — 100% cycle-exact lockstep vs. `mahoraga_sim.py`
-  - `make test-generics`: **6/6** configurations elaborated cleanly (`Default`, `G_FU_DIV_EN=false`, `G_RF_INDIRECT_EN=false`, `G_SWAR_NIBBLE_EN=true`, `INT_IMEM_EN=false/INT_DMEM_EN=false`, `XLEN=64`).
-- **Pre-Synthesis Iterative Divider (`v0.4`):** `fu_mul_div.vhd` uses a non-trapping iterative radix-2 divider (`XLEN` cycles) and a single shared 4-DSP multiplier, while `fu_shift_perm.vhd` uses a 2-stage chunked 8-bit `PEXT` pipeline (3 cycles).
+## Features
+
+**Core & Parameterized Transport Fabric (`rtl/core/mahoraga_core.vhd`, `rtl/core/mahoraga_pkg.vhd`)**
+- **Parameterized Generics:** `XLEN` (`32` default, verified to `64`), `NUM_BUSES` (`8` default, scalable to `10`/`12`), `INST_WIDTH = 128`, and per-socket `bus_mask_t` bitmasks so unused FUs or pruned bus links generate zero hardware via `if ... generate`
+- **FU Multiplicity & Feature Enables:** `N_ALU_SWAR`, `N_SHIFT_PERM`, `N_MUL_DIV`, `N_LSU`, `N_GCU`, `FU_DIV_EN`, `RF_INDIRECT_EN`, plus compile-time hooks (`SWAR_NIBBLE_EN`, `FU_AMO_EN`, `FU_MMU_EN`, `FU_FPU_F_EN`, `FU_FPU_D_EN`, `FU_TIMED_IO_EN`)
+- **128-Bit Bundle Formats:** `FMT=00` (6-bus + 21b IMM), `FMT=01` (all buses + 4-entry constant LUT `{0, 1, 4, -1}`), `FMT=10` (5-bus incl. `LSU1` + 32b IMM)
+- **Control Flow:** 3-bit per-move guards (`ALWAYS`, `Z`, `NZ`, `C`, `NC`, `ANY`, `ALL`, `EVENT`) and hardware `REPEAT` loops (1–16 iterations)
+
+**Coarse-Grained Functional Units** *(v0 default: `N_ALU_SWAR=2`, `N_SHIFT_PERM=1`, `N_MUL_DIV=1`, `N_LSU=2`, `N_GCU=1`)*
+- **`ALU_SWAR`** ([fu_alu_swar.vhd](rtl/core/fu_alu_swar.vhd), `N_ALU_SWAR`): `ADD`, `SUB`, `ADD_SAT`, `SUB_SAT`, `MIN`, `MAX`, `AND`, `OR`, `XOR`, `NOT`, `CMP_EQ`, `CMP_LTU`, `CMP_LTS`, `SELECT_MASK` across `1×32`, `2×16`, or `4×8` lanes
+- **`SHIFT_PERM`** ([fu_shift_perm.vhd](rtl/core/fu_shift_perm.vhd), `N_SHIFT_PERM`): partitioned barrel shifts/rotates (`SLL`, `SRL`, `SRA`, `ROL`, `ROR`), `BEXT`, `BINS`, 2-stage pipelined mask-driven `PEXT`, `BSWAP`, `SHUFFLE`, `ZIP`, `UNZIP`, `POPCNT`, `CLZ`, `FIRST_MATCH`
+- **`MUL_DIV`** ([fu_mul_div.vhd](rtl/core/fu_mul_div.vhd), `N_MUL_DIV`, `FU_DIV_EN`): shared 4-DSP `(XLEN+1)×(XLEN+1)` multiplier (`MUL`, `MULH`, `MULHU`, `MULHSU`, `MAC`, `DOT`) + non-trapping iterative radix-2 `DIV`/`DIVU`/`REM`/`REMU`
+- **`LSU`** ([fu_lsu.vhd](rtl/core/fu_lsu.vhd), `N_LSU`): `LD_B/BU/H/HU/W` and `ST_B/H/W` (`LD_D`/`ST_D` at `XLEN=64`) with deterministic `LSU0` write priority and sticky `CSR_STATUS.LSU_WCOLL`
+- **`GCU`** ([fu_gcu.vhd](rtl/core/fu_gcu.vhd), `N_GCU`): PC, `JUMP`, `CALL`, `TBL_BASE`/`TBL_JUMP`, `REPEAT`, `CSR_STATUS`, `CSR_RF_SINK`, and read-only `MFEAT` discovery CSRs
+
+**Shared Register File (`rtl/core/rf_shared.vhd`)**
+- Parameterized `RF_NUM_REGS × XLEN` (`64 × 32` default) and port counts (`RF_READ_PORTS=4`, `RF_WRITE_PORTS=1`), inferred as **distributed LUTRAM** (`176` LUTRAMs, `25` FFs on `xc7a100t`)
+- Optional `RF_INDIRECT_EN` packed 5-bit-per-port `RF_IND` indirect addressing (`RFW0`, `RFR0..3`) and configurable `CSR_RF_SINK` zero-register suppression
+
+**Memory Subsystem (`rtl/mem/`, `rtl/soc/`)**
+- [mahoraga_top_min.vhd](rtl/soc/mahoraga_top_min.vhd) exposes `INT_IMEM_EN` and `INT_DMEM_EN` toggles for internal BRAM templates ([mem_imem.vhd](rtl/mem/mem_imem.vhd), [mem_dmem_tdp.vhd](rtl/mem/mem_dmem_tdp.vhd)) or raw external bus attachment
 
 ---
 
-## PPA Fighting Arena Summary (`docs/ppa_arena.md`)
+## Size and Performance
+
 Verified across **9 workloads (7 families)** in lockstep simulation, **Vivado 2024.2** OOC P&R (`xc7a100tcsg324-1`), and real **Nexys A7-100T** silicon (JTAG VIO @ **50.00 MHz**):
-- **Cycle Speedup vs. Scalar RV32IM (`PicoRV32` / `NEORV32`):** **1.07×–1.60×** (`scalar_control`), **1.13×–1.45×** (`fast_math`), **9.00×–15.54×** (`bitmanip_wire`), **8.46×–20.96×** (`swar_pixel_blend`), **2.50×–4.91×** (`crypto_chacha`), **2.23×–3.19×** (`fp32_matmul8x8` bit-bang IEEE-754). On `int8_gemm32x32`, Mahoraga beats `NEORV32`/`PicoRV32` by **4.77×–6.85×**, while `GEMMrv32`'s dedicated 8×8 systolic CFS wins by **2.17×** (`94,601` vs. `205,476` cycles).
-- **Vivado 2024.2 Post-P&R (`xc7a100tcsg324-1`):** `Mahoraga v0.4` = **7,874 LUTs** (`176` LUTRAMs in `rf_shared`), **1,425 FFs**, **4 DSP48E1**, **85.22 MHz** (`2.90×` vs. `v0.3`'s `29.36 MHz`); `PicoRV32` = 1,402 LUTs / 778 FFs / 4 DSPs / **142.90 MHz**; `NEORV32_CPU` = 1,515 LUTs / 894 FFs / 4 DSPs / **109.17 MHz**; `GEMMrv32` = 1,670 LUTs / 1,193 FFs / 4 DSPs / **114.12 MHz**.
-- **Nexys A7-100T Silicon (JTAG VIO @ 50.00 MHz):** `Mahoraga v0.4` passed **5/5** workloads (`992` / `11,299` / `2,322` / `7,662` / `101,052` cycles) with exact golden checksums and `WNS = +0.280 ns`.
-- **RV32IM Software Emulator (`sw/emulators/rv32i_emu.s`):** Runs GCC `-O2` `scalar_control` to exact `0x5E26A02F` in **23,944 host cycles** (**65.60 HCPI**).
 
-## Quickstart
+- **Vivado 2024.2 Post-P&R (`mahoraga_core`):** **7,874 Slice LUTs** (`7,698` logic + `176` LUTRAMs), **1,425 FFs**, **4 `DSP48E1`**, **85.22 MHz** (`WNS = +0.050 ns`, **`2.90×`** over `v0.3`'s `29.36 MHz`), `0.096 W` total (`0.012 W` dynamic).
+- **Nexys A7-100T Silicon (50.00 MHz, 5/5 PASS):** `scalar_control` = **992 cyc** (`19.84 µs`), `bitmanip_wire` = **11,299 cyc** (`225.98 µs`), `swar_pixel_blend` = **2,322 cyc** (`46.44 µs`), `int8_gemm8x8` = **7,662 cyc** (`153.24 µs`), `fp32_matmul8x8` = **101,052 cyc** (`2,021.04 µs`).
+- **Cycle Speedup vs. Scalar RV32IM (`PicoRV32` / `NEORV32`):** **1.07×–1.60×** (`scalar_control`), **9.00×–15.54×** (`bitmanip_wire`), **8.46×–20.96×** (`swar_pixel_blend`), **2.50×–4.91×** (`crypto_chacha`), **2.23×–3.19×** (`fp32_matmul8x8` bit-bang IEEE-754). On `int8_gemm32x32`, Mahoraga beats `NEORV32`/`PicoRV32` by **4.77×–6.85×**, while `GEMMrv32`'s dedicated 8×8 systolic CFS wins by **2.17×**.
+- **RV32IM Software Emulator ([rv32i_emu.s](sw/emulators/rv32i_emu.s)):** Runs GCC `-O2` `scalar_control` to exact `0x5E26A02F` in **23,944 host cycles** (**65.60 HCPI**).
+- **OpenASIP (`tcecc 2.2-pre`) C Compiler Bridge:** Compiles `smoke_c.c` (13 cyc, `0x9369B4BD`), `intrinsics_c.c` (48 cyc, `0x651B7FA4`), and `bench_suite.c` (`swar_pixel_blend` Plain C `-O3`: `49,555` cyc, `0x28ECB71A`, 60k-cycle GHDL lockstep PASS) -> see [sw/compiler/README.md](sw/compiler/README.md) and [docs/ppa_arena.md](docs/ppa_arena.md).
+
+See [docs/ppa_arena.md](docs/ppa_arena.md) for the complete 4-core tables, hierarchical LUT breakdown, and Area-Delay Product analysis.
+
+---
+
+## Getting Started
+
+### Documentation
+- [Architecture Specification](docs/mahoraga_spec.md) — TTA-SWAR execution model, FUs, RF, and `v1+` exception hooks
+- [128-Bit Bundle Encoding & Socket Map](docs/encoding.md) — bitfields, `FMT=00/01/10`, per-bus socket tables, trigger contracts
+- [PPA Fighting Arena Report](docs/ppa_arena.md) — 9-workload benchmark suite, Vivado 2024.2 P&R, and Nexys A7-100T silicon results
+- [OpenASIP Compiler Bridge](sw/compiler/README.md) — `.adf`/`.opp`/`.idf` generation, `tcecc` flow, and `.tpef` lowering
+
+### Quickstart
 ```bash
 make test           # Assemble & run test_smoke.s + test_hardening.s in GHDL vs Golden Sim
 make test-generics  # Elaborate all 6 generic configurations (including XLEN=64)
@@ -59,16 +126,17 @@ make bench-host     # Compile & run sw/benchmarks/bench_suite.c natively on host
 make clean          # Remove build artifacts
 ```
 
+### Roadmap
+- **`v0` (Current):** Single-context TTA-SWAR core (`v0.4`: 2-stage `PEXT`, shared 4-DSP multiplier, iterative radix-2 divider, LUTRAM RF), 128-bit uncompressed bundles, GHDL lockstep, OpenASIP bridge, Nexys A7-100T silicon signoff.
+- **`v1`:** 1-cycle commit/squash stage + CSR context window (`0x40..0x5F`) for precise `LSU`/MMU page faults & compressed bundles.
+- **`v2–v3`:** Hardware MMU (`FU_MMU_EN`), `FU_AMO_EN`, and Linux/Buildroot bring-up (`sw/os/`).
+
 ---
 
-## Roadmap & Planned PPA Comparison
-- **`v0` (Current):** Single-context TTA-SWAR core, 128-bit uncompressed bundles, GHDL lockstep, OpenASIP `.adf` bridge.
-- **`v1`:** 1-cycle commit/squash stage + CSR context window (`0x40..0x5F`) for precise `LSU`/MMU page faults & compressed bundles.
-- **`v2–v3`:** Hardware MMU (`FU_MMU_EN`), `FU_AMO_EN`, Linux/Buildroot (`sw/os/`), and FPGA PPA benchmarking against **PicoRV32**, **NEORV32**, and **GEMMrv32** across `bench_suite.c` (`scalar_control`, `bitmanip_wire`, `swar_pixel_blend`, `int8_gemm8x8`).
+## Contributing
 
-## Documentation
-- [PPA Fighting Arena Report](docs/ppa_arena.md)
-- [Architecture Specification](docs/mahoraga_spec.md)
-- [128-Bit Bundle Encoding & Socket Map](docs/encoding.md)
-- [OpenASIP Compiler Bridge](sw/compiler/README.md)
-- [Changelog](CHANGELOG.md) | [Contributing](CONTRIBUTING.md) | [License](LICENSE)
+Contributions are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. Licensed under the **Apache License 2.0** ([LICENSE](LICENSE)).
+
+<a href="https://github.com/The-Silis-Foundation/mahoraga128/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=The-Silis-Foundation/mahoraga128" />
+</a>

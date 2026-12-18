@@ -63,31 +63,32 @@ def indent_xml(elem: ET.Element, level: int = 0) -> None:
 def build_opp_xml() -> ET.Element:
     root = ET.Element("osal", version="0.1")
     custom_ops = [
-        ("PEXT", 2, 1, "Mask-driven parallel bit extract"),
-        ("BEXT", 2, 1, "Bitfield extract"),
-        ("BINS", 3, 1, "Bitfield insert"),
-        ("SWAR_ADD8_SAT", 2, 1, "4x8 saturating SWAR add"),
-        ("SWAR_ADD16_SAT", 2, 1, "2x16 saturating SWAR add"),
-        ("SWAR_CMP_EQ8", 2, 1, "4x8 SWAR equality compare"),
-        ("ZIP", 2, 1, "Byte interleave"),
-        ("UNZIP", 2, 1, "Byte de-interleave"),
-        ("POPCNT", 1, 1, "Population count"),
-        ("CLZ", 1, 1, "Count leading zeros"),
-        ("DOT8", 2, 1, "4x8 signed dot product"),
-        ("MAC", 2, 1, "Multiply-accumulate"),
+        ("pext", 2, 1, "Mask-driven parallel bit extract"),
+        ("bext", 2, 1, "Bitfield extract"),
+        ("bins", 3, 1, "Bitfield insert"),
+        ("swar_add8_sat", 2, 1, "4x8 saturating SWAR add"),
+        ("swar_add16_sat", 2, 1, "2x16 saturating SWAR add"),
+        ("swar_cmp_eq8", 2, 1, "4x8 SWAR equality compare"),
+        ("zip", 2, 1, "Byte interleave"),
+        ("unzip", 2, 1, "Byte de-interleave"),
+        ("rol", 2, 1, "Rotate left"),
+        ("ror", 2, 1, "Rotate right"),
+        ("popcnt", 1, 1, "Population count"),
+        ("clz", 1, 1, "Count leading zeros"),
+        ("dot8", 2, 1, "4x8 signed dot product"),
+        ("mac", 2, 1, "Multiply-accumulate"),
     ]
     for name, n_in, n_out, desc in custom_ops:
         op = ET.SubElement(root, "operation")
-        ET.SubElement(op, "name").text = name
+        ET.SubElement(op, "name").text = name.upper()
         ET.SubElement(op, "description").text = desc
         ET.SubElement(op, "inputs").text = str(n_in)
         ET.SubElement(op, "outputs").text = str(n_out)
-        ET.SubElement(op, "can-trap").text = "false"
         for idx in range(1, n_in + 1):
-            inp = ET.SubElement(op, "in", id=str(idx), type="UIntWord")
+            inp = ET.SubElement(op, "in", {"element-count": "1", "element-width": "32", "id": str(idx), "type": "UIntWord"})
             ET.SubElement(inp, "can-swap")
         for idx in range(1, n_out + 1):
-            ET.SubElement(op, "out", id=str(idx), type="UIntWord")
+            ET.SubElement(op, "out", {"element-count": "1", "element-width": "32", "id": str(n_in + idx), "type": "UIntWord"})
     indent_xml(root)
     return root
 
@@ -108,28 +109,26 @@ def build_adf_xml(cfg: Dict[str, Any]) -> ET.Element:
 
     root = ET.Element("adf", version="1.19")
 
-    # Buses with short-immediate support
+    # 1. Buses with guards, segment, and short-immediate support
     for b in bus_names:
         bus = ET.SubElement(root, "bus", name=b)
         ET.SubElement(bus, "width").text = str(xlen)
+        g_true = ET.SubElement(bus, "guard")
+        ET.SubElement(g_true, "always-true")
+        for b_idx in (0, 1):
+            for tag in ("simple-expr", "inverted-expr"):
+                g = ET.SubElement(bus, "guard")
+                expr = ET.SubElement(g, tag)
+                bl = ET.SubElement(expr, "bool")
+                ET.SubElement(bl, "name").text = "BOOL_RF"
+                ET.SubElement(bl, "index").text = str(b_idx)
+        seg = ET.SubElement(bus, "segment", name="seg1")
+        ET.SubElement(seg, "writes-to")
         si = ET.SubElement(bus, "short-immediate")
         ET.SubElement(si, "extension").text = "sign"
-        ET.SubElement(si, "width").text = "21"
-        ET.SubElement(bus, "segment", name="seg1")
+        ET.SubElement(si, "width").text = "32" if b in ("BUS0", "BUS1", "BUS4", "BUS5", "BUS6") else "21"
 
-    # Address spaces
-    as_data = ET.SubElement(root, "address-space", name="data")
-    ET.SubElement(as_data, "width").text = "8"
-    ET.SubElement(as_data, "min-address").text = "0"
-    ET.SubElement(as_data, "max-address").text = str((1 << min(xlen, 32)) - 1)
-    ET.SubElement(as_data, "shared-memory").text = "true"
-
-    as_inst = ET.SubElement(root, "address-space", name="instructions")
-    ET.SubElement(as_inst, "width").text = "128"
-    ET.SubElement(as_inst, "min-address").text = "0"
-    ET.SubElement(as_inst, "max-address").text = "65535"
-
-    # Sockets (full connectivity on primary buses so tcecc always routes RF<->LSU<->ALU<->GCU)
+    # 2. Sockets (collected and emitted before function-units per ADF XSD)
     def add_sock(name: str, is_in: bool, b_list: List[str]):
         s = ET.SubElement(root, "socket", name=name)
         for bn in b_list:
@@ -138,71 +137,55 @@ def build_adf_xml(cfg: Dict[str, Any]) -> ET.Element:
             ET.SubElement(el, "bus").text = bn
             ET.SubElement(el, "segment").text = "seg1"
 
-    # Shared RF + 1-bit BOOL RF (required by OpenASIP LLVM backend)
-    rf = ET.SubElement(root, "register-file", name="RF_SHARED")
-    ET.SubElement(rf, "type").text = "normal"
-    ET.SubElement(rf, "size").text = str(cfg["RF_NUM_REGS"])
-    ET.SubElement(rf, "width").text = str(xlen)
-    ET.SubElement(rf, "max-reads").text = str(cfg["RF_READ_PORTS"])
-    ET.SubElement(rf, "max-writes").text = str(cfg["RF_WRITE_PORTS"])
+    # Pre-declare RF, BOOL, IMM, FU, and GCU sockets
     for p in range(cfg["RF_READ_PORTS"]):
-        sname = f"S_RFR{p}"
-        add_sock(sname, False, bus_names)
-        port = ET.SubElement(rf, "port", name=f"r{p}")
-        ET.SubElement(port, "connects-to").text = sname
+        add_sock(f"S_RFR{p}", False, bus_names)
     for p in range(cfg["RF_WRITE_PORTS"]):
-        sname = f"S_RFW{p}"
-        add_sock(sname, True, bus_names)
-        port = ET.SubElement(rf, "port", name=f"w{p}")
-        ET.SubElement(port, "connects-to").text = sname
-
-    brf = ET.SubElement(root, "register-file", name="BOOL_RF")
-    ET.SubElement(brf, "type").text = "normal"
-    ET.SubElement(brf, "size").text = "2"
-    ET.SubElement(brf, "width").text = "1"
-    ET.SubElement(brf, "max-reads").text = "2"
-    ET.SubElement(brf, "max-writes").text = "1"
+        add_sock(f"S_RFW{p}", True, bus_names)
     add_sock("S_BOOL_R0", False, bus_names[:4])
     add_sock("S_BOOL_W0", True, bus_names[:4])
-    ET.SubElement(ET.SubElement(brf, "port", name="r0"), "connects-to").text = "S_BOOL_R0"
-    ET.SubElement(ET.SubElement(brf, "port", name="w0"), "connects-to").text = "S_BOOL_W0"
-
-    # Immediate Unit (for full 32-bit/XLEN constants)
-    iu = ET.SubElement(root, "immediate-unit", name="IMM_UNIT")
-    ET.SubElement(iu, "type").text = "normal"
-    ET.SubElement(iu, "size").text = "1"
-    ET.SubElement(iu, "width").text = str(xlen)
-    ET.SubElement(iu, "extension").text = "sign"
-    ET.SubElement(iu, "max-reads").text = "1"
-    ET.SubElement(iu, "max-writes").text = "0"
     add_sock("S_IMM_OUT", False, bus_names)
-    ET.SubElement(ET.SubElement(iu, "port", name="out0"), "connects-to").text = "S_IMM_OUT"
+    for i in range(cfg["N_ALU_SWAR"]):
+        add_sock(f"S_ALU{i}_in1", True, bus_names)
+        add_sock(f"S_ALU{i}_in2", True, bus_names)
+        add_sock(f"S_ALU{i}_out1", False, bus_names)
+    if cfg["N_SHIFT_PERM"] > 0:
+        add_sock("S_SHIFT0_in1", True, bus_names)
+        add_sock("S_SHIFT0_in2", True, bus_names)
+        add_sock("S_SHIFT0_out1", False, bus_names)
+    if cfg["N_MUL_DIV"] > 0:
+        add_sock("S_MUL0_in1", True, bus_names)
+        add_sock("S_MUL0_in2", True, bus_names)
+        add_sock("S_MUL0_out1", False, bus_names)
+    for i in range(cfg["N_LSU"]):
+        add_sock(f"S_LSU{i}_addr", True, bus_names)
+        add_sock(f"S_LSU{i}_wdata", True, bus_names)
+        add_sock(f"S_LSU{i}_rdata", False, bus_names)
+    add_sock("S_GCU_PC", True, bus_names)
+    add_sock("S_GCU_RA_IN", True, bus_names)
+    add_sock("S_GCU_RA_OUT", False, bus_names)
 
-    # Helper to add FU
-    def add_fu(name: str, as_name: str | None, ports: List[Tuple[str, int, bool, bool, List[str]]],
+    # 3. Helper to add Function Units (ports -> operations -> address-space)
+    def add_fu(name: str, as_name: str | None, ports: List[Tuple[str, int, bool, bool]],
                ops: List[Tuple[str, int, List[Tuple[int, str]]]]):
         fu = ET.SubElement(root, "function-unit", name=name)
-        if as_name:
-            ET.SubElement(fu, "address-space").text = as_name
-        for pname, pw, is_in, is_trig, blist in ports:
+        for pname, pw, _is_in, is_trig in ports:
             sname = f"S_{name}_{pname}"
-            add_sock(sname, is_in, blist)
             p_el = ET.SubElement(fu, "port", name=pname)
-            ET.SubElement(p_el, "width").text = str(pw)
             ET.SubElement(p_el, "connects-to").text = sname
+            ET.SubElement(p_el, "width").text = str(pw)
             if is_trig:
                 ET.SubElement(p_el, "triggers")
+                ET.SubElement(p_el, "sets-opcode")
         for opname, lat, binds in ops:
             op_el = ET.SubElement(fu, "operation")
-            ET.SubElement(op_el, "name").text = opname
+            ET.SubElement(op_el, "name").text = opname.lower()
             for pid, pname in binds:
                 ET.SubElement(op_el, "bind", name=str(pid)).text = pname
             pipe = ET.SubElement(op_el, "pipeline")
-            res = ET.SubElement(pipe, "resource", name="alu_pipe")
-            ET.SubElement(res, "start-cycle").text = "0"
-            ET.SubElement(res, "cycles").text = str(lat)
             for pid, pname in binds:
-                if pid <= 2:
+                is_out = pname in ("out1", "rdata")
+                if not is_out:
                     rw = ET.SubElement(pipe, "reads", name=str(pid))
                     ET.SubElement(rw, "start-cycle").text = "0"
                     ET.SubElement(rw, "cycles").text = "1"
@@ -210,83 +193,134 @@ def build_adf_xml(cfg: Dict[str, Any]) -> ET.Element:
                     ww = ET.SubElement(pipe, "writes", name=str(pid))
                     ET.SubElement(ww, "start-cycle").text = str(max(lat - 1, 0))
                     ET.SubElement(ww, "cycles").text = "1"
+        if as_name:
+            ET.SubElement(fu, "address-space").text = as_name
+        else:
+            ET.SubElement(fu, "address-space")
 
-    # ALU_SWAR units (2-cycle registered latency)
-    alu_ops_2in = ["ADD", "SUB", "AND", "IOR", "XOR", "EQ", "GT", "GTU",
-                   "SWAR_ADD8_SAT", "SWAR_ADD16_SAT", "SWAR_CMP_EQ8"]
-    for i in range(cfg["N_ALU_SWAR"]):
+    # ALU_SWAR units (2-cycle registered latency; reserve ALU1 when N_ALU_SWAR>1 for BOOL_RF guard Z-flag materialization)
+    alu_ops_2in = ["add", "sub", "and", "ior", "xor", "eq", "gt", "gtu",
+                   "swar_add8_sat", "swar_add16_sat", "swar_cmp_eq8"]
+    n_adf_alu = 1 if cfg["N_ALU_SWAR"] >= 1 else 0
+    for i in range(n_adf_alu):
         add_fu(
             f"ALU{i}", None,
-            [("in1", xlen, True, False, bus_names),
-             ("in2", xlen, True, True, bus_names),
-             ("out1", xlen, False, False, bus_names)],
+            [("in1", xlen, True, False),
+             ("in2", xlen, True, True),
+             ("out1", xlen, False, False)],
             [(op, 2, [(1, "in1"), (2, "in2"), (3, "out1")]) for op in alu_ops_2in],
         )
 
-    # SHIFT_PERM units (2-cycle registered latency)
+    # SHIFT_PERM units (2-cycle registered latency, 3-cycle for 2-stage pext)
     if cfg["N_SHIFT_PERM"] > 0:
-        shf_2in = ["SHL", "SHR", "SHRU", "PEXT", "BEXT", "ZIP", "UNZIP"]
-        shf_1in = ["POPCNT", "CLZ"]
-        ops = [(op, 2, [(1, "in1"), (2, "in2"), (3, "out1")]) for op in shf_2in]
-        ops += [(op, 2, [(1, "in1"), (2, "out1")]) for op in shf_1in]
+        shf_2in = ["shl", "shr", "shru", "rol", "ror", "bext", "zip", "unzip"]
+        shf_1in = ["popcnt", "clz"]
+        ops = [(op, 3 if op == "pext" else 2, [(1, "in1"), (2, "in2"), (3, "out1")]) for op in shf_2in + ["pext"]]
+        ops += [(op, 2, [(1, "in2"), (2, "out1")]) for op in shf_1in]
         add_fu(
             "SHIFT0", None,
-            [("in1", xlen, True, False, bus_names),
-             ("in2", xlen, True, True, bus_names),
-             ("out1", xlen, False, False, bus_names)],
+            [("in1", xlen, True, False),
+             ("in2", xlen, True, True),
+             ("out1", xlen, False, False)],
             ops,
         )
 
-    # MUL_DIV units (2-cycle MUL/MAC/DOT, XLEN+2 cycle iterative DIV/MOD)
+    # MUL_DIV units (2-cycle mul/mac/dot8, XLEN+2 cycle iterative div/mod)
     if cfg["N_MUL_DIV"] > 0:
         div_lat = cfg["XLEN"] + 2
-        mul_ops = [("MUL", 2), ("MAC", 2), ("DOT8", 2)]
+        mul_ops = [("mul", 2), ("mac", 2), ("dot8", 2)]
         if cfg["FU_DIV_EN"]:
-            mul_ops += [("DIV", div_lat), ("DIVU", div_lat), ("MOD", div_lat), ("MODU", div_lat)]
+            mul_ops += [("div", div_lat), ("divu", div_lat), ("mod", div_lat), ("modu", div_lat)]
         add_fu(
             "MUL0", None,
-            [("in1", xlen, True, False, bus_names),
-             ("in2", xlen, True, True, bus_names),
-             ("out1", xlen, False, False, bus_names)],
+            [("in1", xlen, True, False),
+             ("in2", xlen, True, True),
+             ("out1", xlen, False, False)],
             [(op, lat, [(1, "in1"), (2, "in2"), (3, "out1")]) for op, lat in mul_ops],
         )
 
     # LSU units (3-cycle load, 2-cycle store)
-    ld_ops = ["LDW", "LDH", "LDHU", "LDQ", "LDQU"]
-    st_ops = ["STW", "STH", "STQ"]
+    ld_ops = ["ldw", "ldh", "ldhu", "ldq", "ldqu"]
+    st_ops = ["stw", "sth", "stq"]
     for i in range(cfg["N_LSU"]):
         ops = [(op, 3, [(1, "addr"), (2, "rdata")]) for op in ld_ops]
         ops += [(op, 2, [(1, "addr"), (2, "wdata")]) for op in st_ops]
         add_fu(
             f"LSU{i}", "data",
-            [("addr", xlen, True, True, bus_names),
-             ("wdata", xlen, True, False, bus_names),
-             ("rdata", xlen, False, False, bus_names)],
+            [("addr", xlen, True, True),
+             ("wdata", xlen, True, False),
+             ("rdata", xlen, False, False)],
             ops,
         )
 
-    # GCU with RA port, delay-slots=1, JUMP & CALL
+    # 4. Register Files (RF_SHARED + 1-bit BOOL_RF)
+    rf = ET.SubElement(root, "register-file", name="RF_SHARED")
+    ET.SubElement(rf, "type").text = "normal"
+    ET.SubElement(rf, "size").text = str(cfg["RF_NUM_REGS"])
+    ET.SubElement(rf, "width").text = str(xlen)
+    ET.SubElement(rf, "max-reads").text = str(cfg["RF_READ_PORTS"])
+    ET.SubElement(rf, "max-writes").text = str(cfg["RF_WRITE_PORTS"])
+    for p in range(cfg["RF_READ_PORTS"]):
+        port = ET.SubElement(rf, "port", name=f"r{p}")
+        ET.SubElement(port, "connects-to").text = f"S_RFR{p}"
+    for p in range(cfg["RF_WRITE_PORTS"]):
+        port = ET.SubElement(rf, "port", name=f"w{p}")
+        ET.SubElement(port, "connects-to").text = f"S_RFW{p}"
+
+    brf = ET.SubElement(root, "register-file", name="BOOL_RF")
+    ET.SubElement(brf, "type").text = "normal"
+    ET.SubElement(brf, "size").text = "2"
+    ET.SubElement(brf, "width").text = "1"
+    ET.SubElement(brf, "max-reads").text = "2"
+    ET.SubElement(brf, "max-writes").text = "1"
+    ET.SubElement(ET.SubElement(brf, "port", name="r0"), "connects-to").text = "S_BOOL_R0"
+    ET.SubElement(ET.SubElement(brf, "port", name="w0"), "connects-to").text = "S_BOOL_W0"
+
+    # 5. Address spaces
+    as_data = ET.SubElement(root, "address-space", name="data")
+    ET.SubElement(as_data, "width").text = "8"
+    ET.SubElement(as_data, "min-address").text = "0"
+    ET.SubElement(as_data, "max-address").text = str((1 << min(xlen, 32)) - 1)
+    ET.SubElement(as_data, "shared-memory").text = "true"
+
+    as_inst = ET.SubElement(root, "address-space", name="instructions")
+    ET.SubElement(as_inst, "width").text = "8"
+    ET.SubElement(as_inst, "min-address").text = "0"
+    ET.SubElement(as_inst, "max-address").text = "1048576"
+
+    # 6. Global Control Unit
     gcu = ET.SubElement(root, "global-control-unit", name="GCU")
-    ET.SubElement(gcu, "address-space").text = "instructions"
-    ET.SubElement(gcu, "delay-slots").text = "1"
-    ET.SubElement(gcu, "guard-latency").text = "1"
-    add_sock("S_GCU_PC", True, bus_names)
-    add_sock("S_GCU_RA", False, bus_names)
     p_pc = ET.SubElement(gcu, "port", name="pc")
-    ET.SubElement(p_pc, "width").text = str(xlen)
     ET.SubElement(p_pc, "connects-to").text = "S_GCU_PC"
+    ET.SubElement(p_pc, "width").text = str(xlen)
     ET.SubElement(p_pc, "triggers")
-    p_ra = ET.SubElement(gcu, "return-address")
+    ET.SubElement(p_pc, "sets-opcode")
+    p_ra = ET.SubElement(gcu, "special-port", name="ra")
+    ET.SubElement(p_ra, "connects-to").text = "S_GCU_RA_IN"
+    ET.SubElement(p_ra, "connects-to").text = "S_GCU_RA_OUT"
     ET.SubElement(p_ra, "width").text = str(xlen)
-    ET.SubElement(p_ra, "connects-to").text = "S_GCU_RA"
-    for opname in ("JUMP", "CALL"):
+    ET.SubElement(gcu, "return-address").text = "ra"
+    for opname in ("jump", "call"):
         op_el = ET.SubElement(gcu, "ctrl-operation")
         ET.SubElement(op_el, "name").text = opname
         ET.SubElement(op_el, "bind", name="1").text = "pc"
         pipe = ET.SubElement(op_el, "pipeline")
-        res = ET.SubElement(pipe, "resource", name="gcu_pipe")
-        ET.SubElement(res, "start-cycle").text = "0"
-        ET.SubElement(res, "cycles").text = "1"
+        rw = ET.SubElement(pipe, "reads", name="1")
+        ET.SubElement(rw, "start-cycle").text = "0"
+        ET.SubElement(rw, "cycles").text = "1"
+    ET.SubElement(gcu, "address-space").text = "instructions"
+    ET.SubElement(gcu, "delay-slots").text = "1"
+    ET.SubElement(gcu, "guard-latency").text = "1"
+
+    # 7. Immediate Unit (for full XLEN constants)
+    iu = ET.SubElement(root, "immediate-unit", name="IMM_UNIT")
+    ET.SubElement(iu, "type").text = "normal"
+    ET.SubElement(iu, "size").text = "1"
+    ET.SubElement(iu, "width").text = str(xlen)
+    ET.SubElement(iu, "max-reads").text = "1"
+    ET.SubElement(iu, "max-writes").text = "1"
+    ET.SubElement(iu, "extension").text = "sign"
+    ET.SubElement(ET.SubElement(iu, "port", name="out0"), "connects-to").text = "S_IMM_OUT"
 
     indent_xml(root)
     return root
@@ -341,8 +375,9 @@ def main() -> int:
     ap.add_argument("--gen-only", action="store_true", help="Generate and validate .adf/.opp/.idf/.json")
     ap.add_argument("--compile", nargs="+", metavar="SRC", help="Compile C/C++ sources via OpenASIP tcecc")
     ap.add_argument("--rv32-compile", metavar="SRC", help="Compile bare-metal RV32I C via RISC-V GCC")
-    ap.add_argument("-o", "--output", type=Path, help="Output file path")
+    ap.add_argument("-o", "--output", type=Path, help="Output file path or prefix")
     ap.add_argument("-O3", action="store_true", help="Enable -O3 optimization")
+    ap.add_argument("--intrinsics", action="store_true", help="Define __MAHORAGA__=1 for mahoraga_intrinsics.h")
     args = ap.parse_args()
 
     generate_all(OUT_DIR)
@@ -352,23 +387,50 @@ def main() -> int:
 
     if args.compile:
         tcecc = shutil.which("tcecc")
+        wrapper = Path(__file__).resolve().parent / "openasip_run.sh"
+        if not tcecc and wrapper.exists():
+            tcecc = str(wrapper)
         if not tcecc:
             print("[idf_compiler_maker] tcecc not installed on this host; skipping .tpef compilation (no fake output emitted).")
-            return 0
+            return 1
         if not args.output:
-            ap.error("--compile requires -o <out.tpef>")
-        cmd = [
-            tcecc,
+            ap.error("--compile requires -o <out_prefix_or_tpef>")
+        out_str = str(args.output)
+        tpef_path = args.output if out_str.endswith(".tpef") else Path(out_str + ".tpef")
+        tpef_path.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [tcecc]
+        if tcecc == str(wrapper):
+            cmd.append("tcecc")
+        cmd += [
             "-a", str(OUT_DIR / "mahoraga.adf"),
-            "-D__MAHORAGA__=1",
+            *(["-D__MAHORAGA__=1"] if args.intrinsics else []),
             "-I", str(Path(__file__).resolve().parent),
             *(["-O3"] if args.O3 else ["-O2"]),
-            *args.compile,
-            "-o", str(args.output),
+            *[str(Path(s)) for s in args.compile],
+            "-o", str(tpef_path),
         ]
         print("[idf_compiler_maker] Running:", " ".join(cmd))
         res = subprocess.run(cmd, check=False)
-        return res.returncode
+        if res.returncode != 0:
+            return res.returncode
+        if not out_str.endswith(".tpef"):
+            lower_py = Path(__file__).resolve().parent / "tpef_to_mahoraga.py"
+            asm_py = REPO_ROOT / "tools" / "asm" / "mahoraga_asm.py"
+            s_path = Path(out_str + ".s")
+            dmem_path = Path(out_str + "_dmem.hex")
+            imem_path = Path(out_str + "_imem.hex")
+            lres = subprocess.run(
+                [sys.executable, str(lower_py), str(tpef_path), "-o", str(s_path), "--dmem", str(dmem_path)],
+                check=False,
+            )
+            if lres.returncode != 0:
+                return lres.returncode
+            ares = subprocess.run(
+                [sys.executable, str(asm_py), str(s_path), "-o", str(imem_path)],
+                check=False,
+            )
+            return ares.returncode
+        return 0
 
     if args.rv32_compile:
         rv_gcc = shutil.which("riscv32-unknown-elf-gcc") or shutil.which("riscv64-unknown-elf-gcc")

@@ -1,0 +1,48 @@
+digraph _start_1 {
+	{
+		node [shape=plaintext];
+		"cycle 1"; 
+	}
+	n629 [label="RF_SHARED.0 -> sub.1",color="#d8c81b",shape=ellipse]; 
+	n630 [label="4 -> sub.2",color="#d8c81b",shape=ellipse]; 
+	n631 [label="sub.3 -> RF_SHARED.0",color="#d8c81b",shape=ellipse]; 
+	n632 [label="RF_SHARED.0 -> stw.1",color="#d8c81b",shape=ellipse]; 
+	n633 [label="ra -> stw.2",color="#d8c81b",shape=ellipse]; 
+	n634 [label="RF_SHARED.4 -> ldw.1",color="#b4dce9",shape=ellipse]; 
+	n635 [label="ldw.2 -> RF_SHARED.4",color="#b4dce9",shape=ellipse]; 
+	n636 [label="RF_SHARED.5 -> ldw.1",color="#90d84d",shape=ellipse]; 
+	n637 [label="ldw.2 -> RF_SHARED.5",color="#90d84d",shape=ellipse]; 
+	n638 [label="RF_SHARED.5 -> stw.1",color="#ec75e7",shape=ellipse]; 
+	n639 [label="RF_SHARED.4 -> stw.2",color="#ec75e7",shape=ellipse]; 
+	n640 [label="_exit -> universal_gcu.call.1",color="#46e381",shape=ellipse]; 
+	n643 [label="0 -> ldw.1",color="#22f201",shape=ellipse]; 
+	n644 [label="ldw.2 -> RF_SHARED.0",color="#22f201",shape=ellipse]; 
+	n645 [label="4 -> RF_SHARED.4",shape=ellipse]; 
+	n646 [label="8 -> RF_SHARED.5",shape=ellipse]; 
+	n629 -> n631[label="O:SUB",weight=10];
+	n629 -> n631[color="red", label="R_war:RF_SHARED.0",weight=0.3];
+	n630 -> n631[label="O:SUB",weight=10];
+	n631 -> n632[label="R_raw:RF_SHARED.0",weight=1];
+	n631 -> n640[label="R_raw_HP:RF_SHARED.0",weight=1];
+	n633 -> n640[color="red", label="RA_war:RA",weight=0.3];
+	n634 -> n635[label="O:LDW",weight=10];
+	n634 -> n635[color="red", label="R_war:RF_SHARED.4",weight=0.3];
+	n635 -> n639[label="R_raw:RF_SHARED.4",weight=1];
+	n636 -> n637[label="O:LDW",weight=10];
+	n636 -> n637[color="red", label="R_war:RF_SHARED.5",weight=0.3];
+	n637 -> n638[label="R_raw:RF_SHARED.5",weight=1];
+	n638 -> n640[color="red", label="M_waw_HP:",weight=0.15];
+	n639 -> n640[color="red", label="M_waw_HP:",weight=0.15];
+	n643 -> n644[label="O:LDW",weight=10];
+	n643 -> n638[color="red", label="M_war:",weight=0.15];
+	n643 -> n640[color="red", label="M_war_HP:",weight=0.15];
+	n644 -> n629[label="R_raw:RF_SHARED.0",weight=1];
+	n644 -> n631[color="red", label="R_waw:RF_SHARED.0",weight=0.3];
+	n645 -> n634[label="R_raw:RF_SHARED.4",weight=1];
+	n645 -> n635[color="red", label="R_waw:RF_SHARED.4",weight=0.3];
+	n646 -> n636[label="R_raw:RF_SHARED.5",weight=1];
+	n646 -> n637[color="red", label="R_waw:RF_SHARED.5",weight=0.3];
+	n629 -> n630[label="T", weight=10.0];
+	n632 -> n633[label="T", weight=10.0];
+	n638 -> n639[label="T", weight=10.0];
+}

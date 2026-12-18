@@ -5,6 +5,11 @@
 
 #include <stdint.h>
 
+#if defined(__TCE__) && !defined(_UINT64_T_DECLARED) && !defined(__uint64_t_defined)
+typedef unsigned long long uint64_t;
+typedef long long          int64_t;
+#endif
+
 static inline uint32_t bench_mix32(uint32_t h, uint32_t x) {
     h ^= x;
     h *= 0x85EBCA6BU;

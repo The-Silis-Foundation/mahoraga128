@@ -15,7 +15,7 @@ WAVE_GHW  := $(BUILD_DIR)/tb_mahoraga.ghw
 
 TESTS     := test_smoke test_hardening
 
-.PHONY: all test test-generics compiler-gen compiler-check bench-host arena-sim arena-synth sim lint clean
+.PHONY: all test test-generics compiler-gen compiler-check compiler-smoke compiler-bench bench-host arena-sim arena-synth sim lint clean
 
 all: test
 
@@ -75,6 +75,14 @@ compiler-gen:
 compiler-check: compiler-gen
 	python3 -c "import xml.etree.ElementTree as ET; [ET.parse(p) for p in ('build/compiler/mahoraga.opp','build/compiler/mahoraga.adf','build/compiler/mahoraga.idf')]; print('[compiler-check] XML well-formedness OK')"
 	python3 sw/compiler/idf_compiler_maker.py --compile sw/benchmarks/bench_suite.c -o build/compiler/bench_suite.tpef -O3
+
+compiler-smoke: compiler-gen
+	python3 sw/compiler/idf_compiler_maker.py --compile sw/compiler/examples/smoke_c.c -o build/compiler/smoke_c -O3
+	python3 sw/compiler/idf_compiler_maker.py --compile sw/compiler/examples/intrinsics_c.c -o build/compiler/intrinsics_c -O3 --intrinsics
+
+compiler-bench: compiler-gen
+	python3 sw/compiler/idf_compiler_maker.py --compile sw/benchmarks/bench_suite.c -o build/compiler/bench_plain -O3
+	python3 sw/compiler/idf_compiler_maker.py --compile sw/benchmarks/bench_suite.c -o build/compiler/bench_intrinsics -O3 --intrinsics
 
 bench-host: | $(BUILD_DIR)
 	gcc -std=c99 -O2 -Wall -Wextra -D__HOST_BENCH__ sw/benchmarks/bench_suite.c -o $(BUILD_DIR)/bench_host

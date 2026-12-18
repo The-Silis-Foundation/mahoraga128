@@ -715,12 +715,19 @@ class MahoragaGoldenSim:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Mahoraga v0 Golden Reference Simulator")
     ap.add_argument("imem_hex", type=Path, help="Input IMEM .hex file")
+    ap.add_argument("--dmem", type=Path, default=None, help="Optional input DMEM .hex file")
     ap.add_argument("-t", "--trace", type=Path, required=True, help="Output trace file")
     ap.add_argument("--max-cycles", type=int, default=2000, help="Max simulation cycles")
+    ap.add_argument("--imem-depth", type=int, default=1024, help="IMEM depth in bundles")
     args = ap.parse_args()
 
     words = [int(line.strip(), 16) for line in args.imem_hex.read_text().splitlines() if line.strip()]
-    sim = MahoragaGoldenSim(words)
+    sim = MahoragaGoldenSim(words, imem_depth=args.imem_depth)
+    if args.dmem and args.dmem.exists():
+        dwords = [int(line.strip(), 16) for line in args.dmem.read_text().splitlines() if line.strip()]
+        for idx, dw in enumerate(dwords):
+            if idx < len(sim.dmem):
+                sim.dmem[idx] = dw & 0xFFFFFFFF
     traces = []
     for cyc in range(args.max_cycles):
         if sim.halted:
