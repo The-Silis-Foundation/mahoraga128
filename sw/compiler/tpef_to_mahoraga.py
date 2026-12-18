@@ -202,6 +202,7 @@ def reorder_delay_slots(instructions: List[Dict], label_to_idx: Dict[str, int]) 
             non_ctrl = [m for m in ctrl_ins["moves"] if not is_ctrl_move(m[2])]
             only_ctrl = [m for m in ctrl_ins["moves"] if is_ctrl_move(m[2])]
             if non_ctrl:
+                # Keep non-control moves at exact original cycle T, then ds_ins at T+1, then jump/call at T+2
                 out_final.append({
                     "orig_idx": ctrl_ins["orig_idx"],
                     "labels": ctrl_ins["labels"],
@@ -217,6 +218,7 @@ def reorder_delay_slots(instructions: List[Dict], label_to_idx: Dict[str, int]) 
                     "moves": only_ctrl,
                 })
             else:
+                # Pure jump/call: move delay slot before jump/call, preserving orig_idx on first insn
                 if ds_ins["moves"]:
                     reads_fu = any(
                         any(k in s.upper() for k in (".OUT", ".RDATA"))
@@ -237,12 +239,10 @@ def reorder_delay_slots(instructions: List[Dict], label_to_idx: Dict[str, int]) 
                     ctrl_ins["orig_idx"] = None
                     ctrl_ins["labels"] = []
                     out_final.append(ds_ins)
-                out_final.append({
-                    "orig_idx": ctrl_ins["orig_idx"],
-                    "labels": ctrl_ins["labels"],
-                    "proc": ctrl_ins["proc"],
-                    "moves": only_ctrl,
-                })
+                out_final.append(ctrl_ins)
+            # Every Mahoraga JUMP/CALL has a 1-cycle delay slot; append a NOP delay slot
+            # since ds_ins was hoisted before ctrl_ins so the next block is never
+            # accidentally executed as the delay slot.
             out_final.append({
                 "orig_idx": None,
                 "labels": [],
@@ -491,22 +491,6 @@ def pack_cycle_moves(
         key=lambda m: (2 if m[2].startswith("GCU0.TRIG_") else (1 if is_trigger_dst(m[2]) else 0)),
     )
 
-    all_fit_in_one = (
-        len({px[2].split(".")[0] for px in ordered if is_trigger_dst(px[2])}) >= 2
-        and len({l for _, _, _, l, _ in ordered if l is not None}) <= 1
-        and all(px[2].startswith("LSU") for px in ordered if is_trigger_dst(px[2]))
-        and not any(
-            s == prev_d
-            for idx_m, (_, s, _, _, _) in enumerate(ordered)
-            for _, _, prev_d, _, _ in ordered[:idx_m]
-            if re.match(r"^(r\d+|B[01])$", prev_d)
-        )
-        and can_pack_bundle([(guard_to_mhg(g), s, d) for g, s, d, _, _ in ordered])
-    )
-    if all_fit_in_one:
-        eff_l = next((l for _, _, _, l, _ in ordered if l is not None), "1X32")
-        return [(eff_l, [(guard_to_mhg(g), s, d, tref) for g, s, d, _, tref in ordered])]
-
     cur_lane = "1X32"
     cur_list: List[Tuple[str, str, str, Optional[str]]] = []
     for g, s, d, lane, tref in ordered:
@@ -551,32 +535,8 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
     # Bundle tuple: (labels, lane, b_moves, is_halt, orig_ids)
     all_bundles: List[Tuple[List[str], str, List[Tuple[str, str, str, Optional[str]]], bool, Set[int]]] = []
 
-    pending_saves: List[Tuple[int, str, str]] = []
-    flushing_saves = False
-
-    def emit_bundle(lbls: List[str], lane: str, b_moves: List[Tuple[str, str, str, Optional[str]]], is_halt: bool, oids: Optional[Set[int]] = None) -> int:
-        nonlocal pending_saves, flushing_saves
-        if not flushing_saves:
-            flushing_saves = True
-            while True:
-                due_now = [ps for ps in pending_saves if ps[0] <= len(all_bundles)]
-                if not due_now:
-                    break
-                pending_saves = [ps for ps in pending_saves if ps[0] > len(all_bundles)]
-                save_moves = []
-                for _, fu_k, sreg_v in due_now:
-                    src_port = f"{fu_k}.RDATA" if fu_k.startswith("LSU") else f"{fu_k}.RES"
-                    save_moves.append((None, src_port, sreg_v, "1X32", None))
-                for sm in pack_cycle_moves(save_moves):
-                    all_bundles.append(([], "1X32", sm[1], False, set()))
-            flushing_saves = False
-        idx = len(all_bundles)
-        if oids:
-            for oid in oids:
-                if oid not in orig_to_new_idx or orig_to_new_idx[oid] < idx:
-                    orig_to_new_idx[oid] = idx
+    def emit_bundle(lbls: List[str], lane: str, b_moves: List[Tuple[str, str, str, Optional[str]]], is_halt: bool, oids: Optional[Set[int]] = None) -> None:
         all_bundles.append((lbls, lane, b_moves, is_halt, set(oids) if oids else set()))
-        return idx
 
     # Pre-scan in-flight FU hazards: if TPEF insn i triggers FU (latency L) and insn i+k
     # (1 <= k < L) reads FU's output (either straight-line or across a jump to T_idx),
@@ -601,7 +561,7 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
         return None
 
     fu_lat = {"ALU0": 2, "ALU1": 2, "SHIFT0": 2, "MUL0": 3, "LSU0": 3, "LSU1": 3}
-    fu_save_pool = ["r57", "r56", "r63", "r62", "r61", "r60", "r59", "r28", "r29"]
+    fu_save_pool = ["r57", "r56", "r63", "r62", "r61", "r60", "r59"]
     hazard_edges: List[Tuple[int, str, int]] = []
     normal_producers: Dict[Tuple[int, str], Set[int]] = {}
     for i, ins in enumerate(instructions):
@@ -613,15 +573,10 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                 triggered_fus.add(pfx)
         for fu in sorted(triggered_fus):
             lat = 3 if (fu == "SHIFT0" and any(".PEXT" in d.upper() for _, _, d in ins["moves"])) else fu_lat[fu]
-            # Track (list_idx, min_overwrite_k) where min_overwrite_k is the earliest k at which a later trigger lands
-            frontier: List[Tuple[int, int]] = [(i, 10**9)]
-            max_k = lat + 8
-            for k in range(1, max_k + 1):
-                if not frontier:
-                    break
-                next_frontier: List[Tuple[int, int]] = []
-                seen_k: Set[Tuple[int, int]] = set()
-                for cur_li, over_k in frontier:
+            frontier: List[int] = [i]
+            for k in range(1, lat + 1):
+                next_frontier: List[int] = []
+                for cur_li in frontier:
                     nxt_li = cur_li + 1
                     if nxt_li >= len(instructions):
                         continue
@@ -658,122 +613,36 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                         if reads_fu:
                             if k < lat:
                                 hazard_edges.append((i, fu, cand_li))
-                            elif k < over_k:
+                            else:
                                 normal_producers.setdefault((cand_li, fu), set()).add(i)
-                        trigs_here = any(
-                            d.upper().startswith(f"{fu}.") and (".IN2." in d.upper() or ".ADDR." in d.upper())
-                            for _, _, d in cand["moves"]
-                        )
-                        new_over_k = over_k
-                        if trigs_here:
-                            cand_lat = 3 if (fu == "SHIFT0" and any(".PEXT" in d.upper() for _, _, d in cand["moves"])) else fu_lat[fu]
-                            new_over_k = min(over_k, k + cand_lat)
-                        if k >= lat and k + 1 >= new_over_k:
+                        if any(d.upper().startswith(f"{fu}.") and (".IN2." in d.upper() or ".ADDR." in d.upper()) for _, _, d in cand["moves"]):
                             continue
                         tgt_li = get_jump_target_list_idx(cand["moves"])
                         if tgt_li is not None:
-                            st = (cand_li, new_over_k)
-                            if st not in seen_k:
-                                seen_k.add(st)
-                                next_frontier.append(st)
+                            next_frontier.append(cand_li)
                             continue
                         if any(is_ctrl_move(d) for _, _, d in cand["moves"]):
                             continue
-                        st = (cand_li, new_over_k)
-                        if st not in seen_k:
-                            seen_k.add(st)
-                            next_frontier.append(st)
+                        next_frontier.append(cand_li)
                 frontier = next_frontier
 
-    active_hazards: Set[Tuple[int, str, int]] = set()
+    sreg_intervals: Dict[str, List[Tuple[int, int]]] = {r: [] for r in fu_save_pool}
     save_after_trig: Dict[int, Dict[str, str]] = {}
-    save_prod: Dict[Tuple[int, str], Tuple[str, int]] = {}
     redirect_fu_read: Dict[Tuple[int, str], str] = {}
-
-    def rebuild_save_allocations() -> None:
-        nonlocal save_after_trig, save_prod, redirect_fu_read
-        save_after_trig = {}
-        save_prod = {}
-        redirect_fu_read = {}
-        sreg_intervals: Dict[str, List[Tuple[int, int]]] = {r: [] for r in fu_save_pool}
-
-        def alloc_sreg(req_spans: List[Tuple[int, int]], desc: str) -> str:
-            for cand_r in fu_save_pool:
-                conflict = False
-                for a0, b0 in req_spans:
-                    for a1, b1 in sreg_intervals[cand_r]:
-                        if a0 < b1 and a1 < b0:
-                            conflict = True
-                            break
-                    if conflict:
-                        break
-                if not conflict:
-                    sreg_intervals[cand_r].extend(req_spans)
-                    return cand_r
-            raise RuntimeError(f"fu_save_pool exhausted for {desc} spans={req_spans}")
-
-        # Group active hazards by (prod_i, fu_h) for straight-line, and by (i_h, fu_h, cand_h) for cross-jump
-        prod_consumers: Dict[Tuple[int, str], List[int]] = {}
-        cross_hazards: List[Tuple[int, str, int]] = []
-        for i_h, fu_h, cand_h in sorted(active_hazards):
-            crosses_jump = cand_h not in (i_h + 1, i_h + 2)
-            prods_list = sorted(normal_producers.get((cand_h, fu_h), ()))
-            if prods_list and not crosses_jump:
-                for prod_i in prods_list:
-                    prod_consumers.setdefault((prod_i, fu_h), []).append(cand_h)
-            else:
-                cross_hazards.append((i_h, fu_h, cand_h))
-
-        for i_h, fu_h, cand_h in cross_hazards:
-            prods_list = sorted(normal_producers.get((cand_h, fu_h), ()))
-            if (cand_h, fu_h) in redirect_fu_read:
-                sreg_alloc = redirect_fu_read[(cand_h, fu_h)]
-            else:
-                existing = [save_prod[(p, fu_h)][0] for p in prods_list if (p, fu_h) in save_prod]
-                if existing:
-                    sreg_alloc = existing[0]
-                else:
-                    # Split backward loop wrap-around cleanly into two half-open spans
-                    req_spans = []
-                    for p in ([i_h] + prods_list):
-                        if p <= cand_h:
-                            req_spans.append((p + 1, cand_h + 2))
-                        else:
-                            req_spans.append((p + 1, min(p + 5, len(instructions))))
-                            req_spans.append((max(0, cand_h - 2), cand_h + 2))
-                    sreg_alloc = alloc_sreg(req_spans, f"cross=({i_h},{fu_h}->{cand_h})")
-            redirect_fu_read[(cand_h, fu_h)] = sreg_alloc
-            save_after_trig.setdefault(i_h, {})[fu_h] = sreg_alloc
-            for prod_i in prods_list:
-                prod_lat = 3 if (fu_h == "SHIFT0" and any(".PEXT" in d.upper() for _, _, d in instructions[prod_i]["moves"])) else fu_lat[fu_h]
-                save_prod[(prod_i, fu_h)] = (sreg_alloc, prod_lat)
-
-        for (prod_i, fu_h), cands in sorted(prod_consumers.items()):
-            if (prod_i, fu_h) in save_prod:
-                sreg_alloc = save_prod[(prod_i, fu_h)][0]
-            else:
-                prod_lat = 3 if (fu_h == "SHIFT0" and any(".PEXT" in d.upper() for _, _, d in instructions[prod_i]["moves"])) else fu_lat[fu_h]
-                save_pt = prod_i + 1
-                hi_c = max(cands) + 2
-                req_spans = [(save_pt, hi_c)] if save_pt < hi_c else [(save_pt, save_pt + 1)]
-                sreg_alloc = alloc_sreg(req_spans, f"prod=({prod_i},{fu_h})")
-                save_prod[(prod_i, fu_h)] = (sreg_alloc, prod_lat)
-            for c_h in cands:
-                redirect_fu_read[(c_h, fu_h)] = sreg_alloc
-
     for _fix_iter in range(6):
         all_bundles.clear()
         orig_to_new_idx.clear()
         trig_b_map: Dict[Tuple[int, str], int] = {}
         read_b_map: Dict[Tuple[int, str], int] = {}
-        pending_saves.clear()
         emitted_exit = False
         ra_in_r58 = False
         cur_proc = None
         for ins_idx, ins in enumerate(instructions):
             # Track raw FU reads/triggers for fixed-point save_after_trig pruning
             cur_pass_start = len(all_bundles)
-            cur_oids: Set[int] = {ins["orig_idx"]} if ins.get("orig_idx") is not None else set()
+            if True:
+                pass
+                cur_oids: Set[int] = {ins["orig_idx"]} if ins.get("orig_idx") is not None else set()
             if ins.get("orig_idx") is not None:
                 orig_to_new_idx[ins["orig_idx"]] = len(all_bundles)
             if ins["proc"] != cur_proc:
@@ -868,7 +737,7 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                     ms == bw or (g is not None and bw in g.upper().replace("BOOL_RF.0", "B0").replace("BOOL_RF.1", "B1"))
                     for g, ms, _, _, _ in mapped
                 )
-                if writes_bw and reads_bw and len(mapped) > 1:
+                if writes_bw and reads_bw:
                     bool_war_set.add(bw)
             post_bool_writes: List[Tuple[Optional[str], str, str, Optional[str], Optional[str]]] = []
             if bool_war_set:
@@ -887,12 +756,11 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                 mapped = remapped
 
             has_guards = any(x[0] is not None for x in mapped)
-            will_split = bool(war_map or pre_spills or bool_war_set) or len(pack_cycle_moves(pre_spills + mapped)) > 1
             for g, ms, md, lane, tref in mapped:
                 is_fu_read = (".RES" in ms or ".RDATA" in ms) and ms not in spill_regs_used
                 if is_fu_read and g is None and not is_trigger_dst(md):
                     early_bundles_moves.append((None, ms, md, lane, tref))
-                elif is_fu_read and will_split:
+                elif is_fu_read and g is not None and (pre_spills or has_guards):
                     if ms not in saved_fu_map:
                         sreg = f"r{save_idx}"
                         save_idx -= 1
@@ -902,7 +770,7 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                 else:
                     new_mapped.append((g, ms, md, lane, tref))
 
-            if early_bundles_moves and (will_split or pre_spills or bool_war_set):
+            if early_bundles_moves and (war_map or pre_spills or bool_war_set):
                 early_packed = pack_cycle_moves(early_bundles_moves)
                 for p_idx, (lane, b_moves) in enumerate(early_packed):
                     emit_bundle(pre_labels if p_idx == 0 else [], lane, b_moves, False, cur_oids)
@@ -918,15 +786,8 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
             saved_done: Set[str] = set()
             for p_idx, (lane, b_moves) in enumerate(packed):
                 lbls = pre_labels if p_idx == 0 else []
-                trig_bundle_idx = emit_bundle(lbls, lane, b_moves, False, cur_oids)
+                emit_bundle(lbls, lane, b_moves, False, cur_oids)
                 cur_oids = set()
-                for fu_k in fu_lat:
-                    if (ins_idx, fu_k) in save_prod and fu_k not in saved_done and any(
-                        d.startswith(f"{fu_k}.TRIG_") for _, _, d, _ in b_moves
-                    ):
-                        saved_done.add(fu_k)
-                        sreg_v, lat_p = save_prod[(ins_idx, fu_k)]
-                        pending_saves.append((trig_bundle_idx + lat_p, fu_k, sreg_v))
                 if ins_idx in save_after_trig:
                     # Immediately after the bundle that triggers FU, save the previous FU.RES
                     # at trig_b + 1 (before any unguarded_tail pushes us to trig_b + 2).
@@ -956,18 +817,49 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
         # Check if any hazard edge actually expanded past trig_b + lat (or crosses a jump)
         added_hazard = False
         for i_h, fu_h, cand_h in hazard_edges:
-            if (i_h, fu_h, cand_h) in active_hazards:
+            if (cand_h, fu_h) in redirect_fu_read:
+                sreg_alloc = redirect_fu_read[(cand_h, fu_h)]
+                if save_after_trig.get(i_h, {}).get(fu_h) != sreg_alloc:
+                    save_after_trig.setdefault(i_h, {})[fu_h] = sreg_alloc
+                    added_hazard = True
                 continue
             crosses_jump = cand_h not in (i_h + 1, i_h + 2)
             tb = trig_b_map.get((i_h, fu_h), 0)
             rb = read_b_map.get((cand_h, fu_h), 10**9)
             edge_lat = 3 if (fu_h == "SHIFT0" and any(".PEXT" in d.upper() for _, _, d in instructions[i_h]["moves"])) else fu_lat[fu_h]
             if crosses_jump or rb >= tb + edge_lat:
-                active_hazards.add((i_h, fu_h, cand_h))
+                sreg_alloc = save_after_trig.get(i_h, {}).get(fu_h) or redirect_fu_read.get((cand_h, fu_h))
+                if sreg_alloc is None:
+                    prods = [i_h] + list(normal_producers.get((cand_h, fu_h), ()))
+                    lo_i = min(prods)
+                    hi_i = cand_h
+                    req_spans = [(lo_i, hi_i)] if lo_i <= hi_i else [(lo_i, len(instructions)), (0, hi_i)]
+                    for cand_r in fu_save_pool:
+                        conflict = False
+                        for a0, b0 in req_spans:
+                            for a1, b1 in sreg_intervals[cand_r]:
+                                if not (b0 < a1 or b1 < a0):
+                                    conflict = True
+                                    break
+                            if conflict:
+                                break
+                        if not conflict:
+                            sreg_alloc = cand_r
+                            break
+                    if sreg_alloc is None:
+                        # Least-loaded fallback if >7 live simultaneously
+                        sreg_alloc = min(fu_save_pool, key=lambda r: len(sreg_intervals[r]))
+                    sreg_intervals[sreg_alloc].extend(req_spans)
+                redirect_fu_read[(cand_h, fu_h)] = sreg_alloc
+                save_after_trig.setdefault(i_h, {})[fu_h] = sreg_alloc
                 added_hazard = True
+        for (cand_h, fu_h), sreg_alloc in list(redirect_fu_read.items()):
+            for prod_i in normal_producers.get((cand_h, fu_h), ()):
+                if save_after_trig.get(prod_i, {}).get(fu_h) != sreg_alloc:
+                    save_after_trig.setdefault(prod_i, {})[fu_h] = sreg_alloc
+                    added_hazard = True
         if not added_hazard:
             break
-        rebuild_save_allocations()
 
     # Collect all original target IDs referenced by branches/calls so optimization passes
     # never merge across or delete into a branch target.

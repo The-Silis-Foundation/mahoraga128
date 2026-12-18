@@ -213,12 +213,12 @@ Breaking the `gen_alu[0]/f_any` 17-level reduction path in `fu_alu_swar.vhd` pus
 | **`bench_int8_gemm8x8`** | 7,908 | 35.5% | 11.9% | 9.1% | 8.1% | 0.5% | 2.0% | 2.4% | 0.2% | 0.70/8 | 15.9% / 0.8% | 4.2% | 4.0% | 0.4% / 1.8% | 2.4% | 13.4% / 0.0% | 0.0% | 7,717 |
 | **`bench_int8_gemm32x32`** | 208,548 | 42.6% | 23.8% | 9.1% | 10.8% | 4.1% | 4.2% | 4.8% | 0.1% | 0.99/8 | 13.6% / 8.5% | 2.6% | 5.4% | 4.1% / 4.1% | 4.8% | 18.2% / 0.0% | 0.0% | 198,565 |
 | **`bench_fp32_matmul8x8`** | 102,642 | 37.4% | 39.5% | 10.2% | 3.1% | 1.0% | 0.5% | 4.0% | 0.0% | 0.96/8 | 19.8% / 4.3% | 8.6% | 1.6% | 0.5% / 0.5% | 4.0% | 21.1% / 0.0% | 0.0% | 98,560 |
-| **`adapt_proto_can_codec`** | 122,729 | 44.8% | 37.6% | 14.0% | 0.0% | 0.0% | 0.0% | 3.3% | 0.1% | 1.00/8 | 15.0% / 10.1% | 7.8% | 0.0% | 0.0% / 0.0% | 3.3% | 17.3% / 0.9% | 9.0% | 118,709 |
-| **`adapt_proto_manchester_hdlc`** | 45,508 | 54.3% | 37.1% | 10.9% | 0.2% | 0.0% | 0.0% | 2.8% | 0.6% | 1.06/8 | 14.8% / 14.8% | 7.5% | 0.1% | 0.0% / 0.0% | 2.8% | 17.9% / 0.1% | 10.8% | 44,242 |
-| **`adapt_proto_quad_wire_uart_spi`** | 8,526 | 40.8% | 66.1% | 44.3% | 3.0% | 0.6% | 0.0% | 1.5% | 3.0% | **1.59/8** | **21.6% / 13.5%** | **29.7%** | 0.9% | 0.0% / 0.0% | 1.5% | 25.0% / 0.3% | 1.7% | 8,398 |
-| **`adapt_rv32i_emu`** | 97,857 | 29.8% | 25.3% | 8.0% | 0.3% | 2.7% | 0.0% | 10.7% | 3.7% | 0.80/8 | 13.5% / 2.7% | 8.0% | 0.0% | 2.3% / 0.0% | **10.7%** | 2.4% / **12.3%** | 0.0% | **87,386** |
+| **`adapt_proto_can_codec`** | 122,729 | 44.8% | 37.6% | 14.0% | 0.0% | 0.0% | 0.0% | 3.3% | 0.1% | 1.00/8 | 15.0% / 10.1% | 7.8% | 0.0% | 0.0% / 0.0% | 3.3% | 17.3% / 0.9% | 9.0% | 0 |
+| **`adapt_proto_manchester_hdlc`** | 33,375 | 55.2% | 46.4% | 22.0% | 2.0% | 0.9% | 0.2% | 3.4% | 1.6% | 1.32/8 | 18.6% / 17.8% | 8.5% | 0.1% | 0.6% / 0.1% | 3.4% | 23.4% / 0.1% | 13.1% | 0 |
+| **`adapt_proto_quad_wire_uart_spi`** | 3,696 | 39.7% | 54.5% | 41.6% | 3.5% | 6.5% | 6.9% | 0.8% | 0.5% | **1.54/8** | 14.7% / 16.0% | **25.1%** | 1.7% | 3.9% / 3.5% | 0.8% | 22.1% / 0.7% | 0.9% | 0 |
+| **`adapt_rv32i_emu`** | 62,881 | 33.9% | 29.6% | 18.3% | 0.4% | 4.3% | 0.1% | 19.9% | 6.5% | 1.13/8 | 11.6% / 5.8% | 12.4% | 0.0% | 3.6% / 0.0% | **19.9%** | 3.8% / **19.1%** | 0.0% | **3,473** |
 
-- **`0%` Unused ("Dead") Opcodes Across All 13 Native Kernels:** `SHUFFLE`, `ZIP`, `UNZIP`, `FIRST_MATCH`, `BSWAP`, `POPCNT`, `BINS`, `ROR`, `MIN`, `MAX`, `SUB_SAT`, `SELECT_MASK`, `CSR_RD`/`CSR_WR` (outside setup), and `REPEAT` (used only in `bench_fast_math`, `1,024` iterations). `LSU1` (`BUS5`) and `BUS7` sit near `0%` on register-resident kernels (`0.0%–3.7%`).
+- **`0%` Unused ("Dead") Opcodes Across All 13 Native Kernels:** `SHUFFLE`, `ZIP`, `UNZIP`, `FIRST_MATCH`, `BSWAP`, `POPCNT`, `BINS`, `ROR`, `MIN`, `MAX`, `SUB_SAT`, `SELECT_MASK`, `CSR_RD`/`CSR_WR` (outside setup), and `REPEAT` (used only in `bench_fast_math`, `1,024` iterations). `LSU1` (`BUS5`) and `BUS7` sit near `0%` on register-resident kernels (`0.0%–6.9%`). (Note: `RF_IND` Hits above reflect the fixed `sim/golden/mahoraga_sim.py` indirect-flag counter; `RF_IND=0` on `bench_scalar_control` and `3,473` on `adapt_rv32i_emu`.)
 
 ### 10.2 7-Core Adaptation & RV32I Emulation Arena (`adapt_suite.c -O3` vs. Native `.s`)
 
@@ -226,7 +226,7 @@ All 7 contenders hit exact golden checksums (`0x1D23AD72`, `0xDEA6A4D1`, `0x4C99
 
 | Core (LUTs / $f_{\text{max}}$) | `proto_can_codec` (cyc / µs / ADP) | `proto_manchester_hdlc` (cyc / µs / ADP) | `proto_quad_wire_uart_spi` (cyc / µs / ADP) | `emu_rv32i_guest` (cyc / µs / ADP) | `CPI_emu` |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`Mahoraga v0.5.1` Native `.s`** (`8,012` / `102.50 MHz`) | 122,729 / 1,197.36 / 9.59M | 45,508 / 443.98 / 3.56M | **8,526** / **83.18** / 0.67M | **97,857** / **954.70** / 7.65M | **53.33** |
+| **`Mahoraga v0.5.1` Native `.s`** (`8,012` / `102.50 MHz`) | 122,729 / 1,197.36 / 9.59M | 33,375 / 325.61 / 2.61M | **3,696** / **36.06** / 0.29M | **62,881** / **613.47** / 4.91M | **34.27** |
 | **`Mahoraga v0.5.1` Plain C `-O3`** | **89,589** / 874.04 / 7.00M | 59,259 / 578.14 / 4.63M | 14,976 / 146.11 / 1.17M | *halted `0xBCA35535`* | — |
 | **`Mahoraga v0.5.1` C + Intr `-O3`** | **89,589** / 874.04 / 7.00M | *halted `0xB6778D3B`* | 11,792 / 115.04 / 0.92M | — | — |
 | **`PicoRV32`** (`1,402` / `142.90 MHz`) | 172,456 / 1,206.83 / **1.69M** | 98,459 / 689.01 / **0.97M** | 17,507 / 122.51 / **0.17M** | 375,342 / 2,626.61 / **3.68M** | 204.55 |
@@ -234,17 +234,17 @@ All 7 contenders hit exact golden checksums (`0x1D23AD72`, `0xDEA6A4D1`, `0x4C99
 | **`GEMMrv32`** (`1,670` / `114.12 MHz`) | 209,369 / 1,834.64 / 3.06M | 127,175 / 1,114.40 / 1.86M | 23,436 / 205.36 / 0.34M | 453,243 / 3,971.63 / 6.63M | 247.00 |
 | **`VexRiscv GenFull`** (`1,859` / `115.64 MHz`, warm/cold) | 50,344 (51,288) / 435.35 / **0.81M** | 29,660 (30,307) / 256.49 / **0.48M** | 4,489 (5,013) / 38.82 / **0.07M** | 125,256 (125,869) / 1,083.15 / **2.01M** | 68.26 |
 | **`CV32A6`** (`18,878` / `38.22 MHz`, warm/cold) | 44,468 (45,278) / 1,163.47 / 21.96M | 26,989 (27,602) / 706.15 / 13.33M | 4,384 (4,911) / 114.70 / 2.17M | 106,269 (106,881) / 2,780.46 / 52.49M | 57.91 |
-| **`NaxRiscv OoO`** (`13,002` / `99.77 MHz`, warm/cold) | **31,133** (35,545) / **312.05** / 4.06M | **19,065** (21,430) / **191.09** / 2.48M | **2,358** (2,598) / **23.63** / 0.31M | **67,081** (68,861) / **672.36** / 8.74M | **36.56** |
+| **`NaxRiscv OoO`** (`13,002` / `99.77 MHz`, warm/cold) | **31,133** (35,545) / **312.05** / 4.06M | **19,065** (21,430) / **191.09** / 2.48M | **2,358** (2,598) / **23.63** / 0.31M | 67,081 (68,861) / 672.36 / 8.74M | 36.56 |
 
-- **Emulation Highlight:** Using `PEXT` bitfield extraction, `RF_INDIRECT_EN` (mapping guest `x0..x31` directly onto hardware `RF_A[0..31]`), and `GCU.TBL_JUMP`, `Mahoraga v0.5.1` (`adapt_rv32i_emu.s`) achieves **`CPI_emu = 53.33`** (`954.70 µs`) — **beating `CV32A6` (`57.91` / `2,780.46 µs`), `VexRiscv` (`68.26` / `1,083.15 µs`), `PicoRV32` (`204.55`), `NEORV32` (`247.00`), and `GEMMrv32` (`247.00`) in both `CPI_emu` and wall-clock µs, and beating `NaxRiscv OoO` (`8.74M` vs. `7.65M`) in ADP!**
+- **Emulation Highlight:** Using `PEXT` bitfield extraction, `RF_INDIRECT_EN` (mapping guest `x0..x31` directly onto hardware `RF_A[0..31]`), and `GCU.TBL_JUMP` for both opcode and `funct3` dispatch, `Mahoraga v0.5.1` (`adapt_rv32i_emu.s`) achieves **`CPI_emu = 34.27`** (`62,881` cyc / `613.47 µs` @ `102.50 MHz`) — **beating `NaxRiscv OoO` (`36.56` / `672.36 µs`), `CV32A6` (`57.91` / `2,780.46 µs`), `VexRiscv` (`68.26` / `1,083.15 µs`), `PicoRV32` (`204.55`), `NEORV32` (`247.00`), and `GEMMrv32` (`247.00`) in BOTH `CPI_emu` and wall-clock µs, and beating `NaxRiscv OoO` (`8.74M` vs. `4.91M`) in ADP!**
 
-### 10.3 Live Nexys A7-100T Adaptation Silicon Verification (`xc7a100tcsg324-1` @ **50.00 MHz**)
+### 10.3 Live Nexys A7-100T Adaptation Silicon Verification (`xc7a100tcsg324-1` @ **50.00 MHz**, **12/12 PASS**)
 
-Built with the two-process TDP BRAM `mem_dmem_tdp.vhd` (`u_dmem` = `2 RAMB36`, `0` LUTs) and `u_imem` (`Block RAM`): `mahoraga_v051_adapt` (`WNS = +4.734 ns`), `picorv32_adapt` (`WNS = +5.561 ns`), `neorv32_adapt` (`WNS = +7.491 ns`).
+Built with the two-process TDP BRAM `mem_dmem_tdp.vhd` (`u_dmem` = `2 RAMB36`, `0` LUTs) and `u_imem` (`Block RAM`), plus fixed `neorv32_crt0.S` (`sp = 0x80003FF0`): `mahoraga_v051_adapt` (`WNS = +4.387 ns`), `picorv32_adapt` (`WNS = +5.561 ns`), `neorv32_adapt` (`WNS = +8.027 ns`).
 
 | Workload (`wsel`) | Golden Checksum | `Mahoraga v0.5.1` (cyc / µs / Status) | `PicoRV32` (cyc / µs / Status) | `NEORV32` (cyc / µs / Status) |
 | :--- | :---: | :---: | :---: | :---: |
-| `0`: **`proto_can_codec`** | `0x1D23AD72` | **122,742** / 2,454.84 (**PASS, 1:1 sim**) | 172,530 / 3,450.60 (**PASS**) | *timeout (`DONE=0`)* |
-| `1`: **`proto_manchester_hdlc`** | `0xDEA6A4D1` | **45,523** / 910.46 (**PASS, 1:1 sim**) | 98,541 / 1,970.82 (**PASS**) | *fail (`0x55A883F1`, 8,234 cyc)* |
-| `2`: **`proto_quad_wire_uart_spi`** | `0x4C99E9B5` | **8,547** / 170.94 (**PASS, 1:1 sim**) | 17,597 / 351.94 (**PASS**) | 23,561 / 471.22 (**PASS**) |
-| `3`: **`emu_rv32i_guest`** | `0xFB03B709` | **97,878** / 1,957.56 (**PASS, 1:1 sim**) | 375,425 / 7,508.50 (**PASS**) | *fail (`0x4E687C11`, 973,957 cyc)* |
+| `0`: **`proto_can_codec`** | `0x1D23AD72` | **122,742** / 2,454.84 (**PASS, 1:1 sim**) | 172,530 / 3,450.60 (**PASS**) | 209,487 / 4,189.74 (**PASS**) |
+| `1`: **`proto_manchester_hdlc`** | `0xDEA6A4D1` | **33,388** / 667.76 (**PASS, 1:1 sim**) | 98,541 / 1,970.82 (**PASS**) | 127,298 / 2,545.96 (**PASS**) |
+| `2`: **`proto_quad_wire_uart_spi`** | `0x4C99E9B5` | **3,709** / 74.18 (**PASS, 1:1 sim**) | 17,597 / 351.94 (**PASS**) | 23,564 / 471.28 (**PASS**) |
+| `3`: **`emu_rv32i_guest`** | `0xFB03B709` | **62,893** / 1,257.86 (**PASS, 1:1 sim**) | 375,425 / 7,508.50 (**PASS**) | 453,360 / 9,067.20 (**PASS**) |

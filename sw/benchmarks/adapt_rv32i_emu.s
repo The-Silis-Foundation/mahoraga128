@@ -173,115 +173,107 @@ zero_mem_loop:
     IMM(0) -> r33                        # guest_PC = 0
     IMM(0) -> r34                        # guest_insns = 0
     IMM(4) -> GCU0.A
-    IMM(op_tbl) -> GCU0.TRIG_TBL_BASE
+    IMM(op_tbl) -> r44
+    IMM(0xFFF00000) -> r45
+    IMM(0x40000000) -> r46
+    IMM(opi_tbl) -> r47
+    IMM(op_r_tbl) -> r48
+    IMM(br_tbl) -> r49
+    r44 -> GCU0.TRIG_TBL_BASE
     IMM(0x01FF8F80) -> r42               # PEXT mask for [rd|rs1|rs2]
 
 fetch_loop:
-    # addr = 0x400 + (pc & 0xFC)
-    r33 -> ALU0.A ; IMM(0xFC) -> ALU0.TRIG_AND
+    # addr = 0x400 + (pc & 0xFC); r43 = current_pc; r33 = pc + 4
+    r33 -> ALU0.A ; IMM(0xFC) -> ALU0.TRIG_AND ; r33 -> r43
+    r33 -> ALU1.A ; IMM(4) -> ALU1.TRIG_ADD
     r34 -> ALU1.A ; IMM(1) -> ALU1.TRIG_ADD
+    ALU0.RES -> LSU0.ADDR ; IMM(0x400) -> LSU0.TRIG_LD_W ; ALU1.RES -> r33
+    ALU1.RES -> r34 ; r44 -> GCU0.TRIG_TBL_BASE # insns++, restore op_tbl
     NOP
-    ALU0.RES -> LSU0.ADDR ; IMM(0x400) -> LSU0.TRIG_LD_W
-    ALU1.RES -> r34                      # insns++
-    NOP
-    NOP
-    LSU0.RDATA -> r35                    # ir = guest insn
-
-    # Check EBREAK (0x00100073)
-    r35 -> ALU0.A ; IMM(0x00100073) -> ALU0.TRIG_CMP_EQ
-    r35 -> SHIFT0.A ; r42 -> SHIFT0.TRIG_PEXT
-    NOP
-    NOP
-    NZ? IMM(emu_halt) -> GCU0.TRIG_JUMP
+    LSU0.RDATA -> r35
+    r35 -> SHIFT0.A ; r42 -> SHIFT0.TRIG_PEXT # PEXT ready +9
+    r35 -> ALU0.A ; IMM(0x00100073) -> ALU0.TRIG_CMP_EQ # EBREAK ready +9
+    r35 -> SHIFT0.A ; IMM(0x142) -> SHIFT0.TRIG_BEXT # BEXT ready +10
     SHIFT0.RES -> RF_IND                 # 1-move packed RF_IND!
-
-    # Dispatch via opcode[6:2] (off=2, wid=5 -> 0x142)
-    r35 -> SHIFT0.A ; IMM(0x142) -> SHIFT0.TRIG_BEXT
-    NOP
+    NZ? IMM(emu_halt) -> GCU0.TRIG_JUMP
     SHIFT0.RES -> GCU0.TRIG_TBL_JUMP
     NOP
 
 op_tbl:
     IMM(exec_load) -> GCU0.TRIG_JUMP     # 00: LOAD (0x03)
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 01
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 02
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 03
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 01
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 02
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 03
     IMM(exec_op_imm) -> GCU0.TRIG_JUMP   # 04: OP-IMM (0x13)
     IMM(exec_auipc) -> GCU0.TRIG_JUMP    # 05: AUIPC (0x17)
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 06
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 07
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 06
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 07
     IMM(exec_store) -> GCU0.TRIG_JUMP    # 08: STORE (0x23)
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 09
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 10
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 11
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 09
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 10
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 11
     IMM(exec_op) -> GCU0.TRIG_JUMP       # 12: OP (0x33)
     IMM(exec_lui) -> GCU0.TRIG_JUMP      # 13: LUI (0x37)
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 14
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 15
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 16
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 17
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 18
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 19
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 20
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 21
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 22
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 23
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 14
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 15
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 16
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 17
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 18
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 19
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 20
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 21
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 22
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 23
     IMM(exec_branch) -> GCU0.TRIG_JUMP   # 24: BRANCH (0x63)
     IMM(exec_jalr) -> GCU0.TRIG_JUMP     # 25: JALR (0x67)
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 26
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 26
     IMM(exec_jal) -> GCU0.TRIG_JUMP      # 27: JAL (0x6F)
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 28
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 29
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 30
-    IMM(next_pc4) -> GCU0.TRIG_JUMP      # 31
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 28
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 29
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 30
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP      # 31
 
 exec_lui:
     r35 -> ALU0.A ; IMM(0xFFFFF000) -> r37
     r37 -> ALU0.TRIG_AND
     NOP
     ALU0.RES -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
 
 exec_auipc:
     r35 -> ALU0.A ; IMM(0xFFFFF000) -> r37
     r37 -> ALU0.TRIG_AND
     NOP
-    ALU0.RES -> ALU0.A ; r33 -> ALU0.TRIG_ADD
+    ALU0.RES -> ALU0.A ; r43 -> ALU0.TRIG_ADD
     NOP
     ALU0.RES -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
 
 exec_jal:
-    r33 -> ALU0.A ; IMM(4) -> ALU0.TRIG_ADD
-    r35 -> SHIFT0.A ; IMM(0x7FE00000) -> r38
-    ALU0.RES -> r0[ind] ; r38 -> SHIFT0.TRIG_PEXT
-    NOP
-    NOP
-    SHIFT0.RES -> SHIFT0.A ; IMM(1) -> SHIFT0.TRIG_SLL
+    r33 -> r0[ind] ; r35 -> SHIFT0.A ; IMM(0x7FE00000) -> r38
+    r38 -> SHIFT0.TRIG_PEXT
     r35 -> ALU0.A ; IMM(0x000FF000) -> r38
     r38 -> ALU0.TRIG_AND
-    SHIFT0.RES -> r39
+    NOP
+    SHIFT0.RES -> SHIFT0.A ; IMM(1) -> SHIFT0.TRIG_SLL
     ALU0.RES -> r40
     r35 -> SHIFT0.A ; IMM(0x054) -> SHIFT0.TRIG_BEXT
-    NOP
+    SHIFT0.RES -> r39
     SHIFT0.RES -> SHIFT0.A ; IMM(11) -> SHIFT0.TRIG_SLL
     NOP
     SHIFT0.RES -> ALU0.A ; r39 -> ALU0.TRIG_OR
     NOP
     ALU0.RES -> ALU0.A ; r40 -> ALU0.TRIG_OR
-    NOP
-    ALU0.RES -> r39
     r35 -> ALU0.A ; IMM(0) -> ALU0.TRIG_CMP_LTS
+    ALU0.RES -> r39
     NOP
+    NZ? r39 -> ALU0.A ; NZ? r45 -> ALU0.TRIG_OR
     NOP
-    NZ? r39 -> ALU0.A
-    NZ? IMM(0xFFF00000) -> r38
-    NZ? r38 -> ALU0.TRIG_OR
     NOP
     NZ? ALU0.RES -> r39
-    r33 -> ALU0.A ; r39 -> ALU0.TRIG_ADD
+    r43 -> ALU0.A ; r39 -> ALU0.TRIG_ADD
     NOP
     ALU0.RES -> r33
     IMM(fetch_loop) -> GCU0.TRIG_JUMP
@@ -289,9 +281,9 @@ exec_jal:
 
 exec_jalr:
     r35 -> SHIFT0.A ; IMM(20) -> SHIFT0.TRIG_SRA
-    r33 -> ALU1.A ; IMM(4) -> ALU1.TRIG_ADD
+    r33 -> r0[ind]
     SHIFT0.RES -> ALU0.A ; r0[ind] -> ALU0.TRIG_ADD
-    ALU1.RES -> r0[ind]
+    NOP
     ALU0.RES -> ALU0.A ; IMM(-2) -> ALU0.TRIG_AND
     NOP
     ALU0.RES -> r33
@@ -299,268 +291,193 @@ exec_jalr:
     NOP
 
 exec_op_imm:
-    r35 -> SHIFT0.A ; IMM(20) -> SHIFT0.TRIG_SRA
-    r0[ind] -> r39
-    SHIFT0.RES -> r37
+    r35 -> SHIFT0.A ; IMM(20) -> SHIFT0.TRIG_SRA ; r0[ind] -> r39
     r35 -> SHIFT0.A ; IMM(0x0CC) -> SHIFT0.TRIG_BEXT
+    SHIFT0.RES -> r37 ; r47 -> GCU0.TRIG_TBL_BASE
+    SHIFT0.RES -> GCU0.TRIG_TBL_JUMP
     NOP
-    SHIFT0.RES -> r38
-    r38 -> ALU0.A ; IMM(0) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(opi_chk1) -> GCU0.TRIG_JUMP
-    NOP
+opi_tbl:
+    IMM(opi_addi) -> GCU0.TRIG_JUMP
+    IMM(opi_slli) -> GCU0.TRIG_JUMP
+    IMM(opi_slti) -> GCU0.TRIG_JUMP
+    IMM(opi_sltiu) -> GCU0.TRIG_JUMP
+    IMM(opi_xori) -> GCU0.TRIG_JUMP
+    IMM(opi_sri) -> GCU0.TRIG_JUMP
+    IMM(opi_ori) -> GCU0.TRIG_JUMP
+    IMM(opi_andi) -> GCU0.TRIG_JUMP
+opi_addi:
     r39 -> ALU0.A ; r37 -> ALU0.TRIG_ADD
     NOP
     ALU0.RES -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
-opi_chk1:
-    r38 -> ALU0.A ; IMM(1) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(opi_chk2) -> GCU0.TRIG_JUMP
-    NOP
+opi_slli:
     r39 -> SHIFT0.A ; r37 -> SHIFT0.TRIG_SLL
     NOP
     SHIFT0.RES -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
-opi_chk2:
-    r38 -> ALU0.A ; IMM(2) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(opi_chk3) -> GCU0.TRIG_JUMP
-    NOP
+opi_slti:
     r39 -> ALU0.A ; r37 -> ALU0.TRIG_CMP_LTS
     NOP
+    ALU0.RES -> r0[ind]
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
-    Z? IMM(0) -> r0[ind]
-    NZ? IMM(1) -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
-    NOP
-opi_chk3:
-    r38 -> ALU0.A ; IMM(3) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(opi_chk4) -> GCU0.TRIG_JUMP
-    NOP
+opi_sltiu:
     r39 -> ALU0.A ; r37 -> ALU0.TRIG_CMP_LTU
     NOP
+    ALU0.RES -> r0[ind]
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
-    Z? IMM(0) -> r0[ind]
-    NZ? IMM(1) -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
-    NOP
-opi_chk4:
-    r38 -> ALU0.A ; IMM(4) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(opi_chk5) -> GCU0.TRIG_JUMP
-    NOP
+opi_xori:
     r39 -> ALU0.A ; r37 -> ALU0.TRIG_XOR
     NOP
     ALU0.RES -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
-opi_chk5:
-    r38 -> ALU0.A ; IMM(5) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(opi_chk6) -> GCU0.TRIG_JUMP
-    NOP
-    r35 -> ALU0.A ; IMM(0x40000000) -> r40
-    r40 -> ALU0.TRIG_AND
+opi_sri:
+    r35 -> ALU0.A ; r46 -> ALU0.TRIG_AND
     NOP
     NOP
     NZ? r39 -> SHIFT0.A ; NZ? r37 -> SHIFT0.TRIG_SRA
     Z? r39 -> SHIFT0.A ; Z? r37 -> SHIFT0.TRIG_SRL
     NOP
     SHIFT0.RES -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
-opi_chk6:
-    r38 -> ALU0.A ; IMM(6) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(opi_andi) -> GCU0.TRIG_JUMP
-    NOP
+opi_ori:
     r39 -> ALU0.A ; r37 -> ALU0.TRIG_OR
     NOP
     ALU0.RES -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
 opi_andi:
     r39 -> ALU0.A ; r37 -> ALU0.TRIG_AND
     NOP
     ALU0.RES -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
 
 exec_op:
     r35 -> SHIFT0.A ; IMM(0x0CC) -> SHIFT0.TRIG_BEXT
-    IMM(0) -> ALU1.A
-    RFR0[ind] -> r31 ; RFR1[ind] -> ALU1.TRIG_ADD
-    SHIFT0.RES -> r38
-    r31 -> r39
-    ALU1.RES -> r40
-    r38 -> ALU0.A ; IMM(0) -> ALU0.TRIG_CMP_EQ
+    r48 -> GCU0.TRIG_TBL_BASE ; RFR0[ind] -> r31 ; RFR1[ind] -> r40
+    r31 -> r39 ; SHIFT0.RES -> GCU0.TRIG_TBL_JUMP
     NOP
-    NOP
-    Z? IMM(op_chk1) -> GCU0.TRIG_JUMP
-    NOP
-    r35 -> ALU0.A ; IMM(0x40000000) -> r41
-    r41 -> ALU0.TRIG_AND
+op_r_tbl:
+    IMM(op_addsub) -> GCU0.TRIG_JUMP
+    IMM(op_sll) -> GCU0.TRIG_JUMP
+    IMM(op_slt) -> GCU0.TRIG_JUMP
+    IMM(op_sltu) -> GCU0.TRIG_JUMP
+    IMM(op_xor) -> GCU0.TRIG_JUMP
+    IMM(op_sr) -> GCU0.TRIG_JUMP
+    IMM(op_or) -> GCU0.TRIG_JUMP
+    IMM(op_and) -> GCU0.TRIG_JUMP
+op_addsub:
+    r35 -> ALU0.A ; r46 -> ALU0.TRIG_AND
     NOP
     NOP
     NZ? r39 -> ALU0.A ; NZ? r40 -> ALU0.TRIG_SUB
     Z? r39 -> ALU0.A ; Z? r40 -> ALU0.TRIG_ADD
     NOP
     ALU0.RES -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
-op_chk1:
-    r38 -> ALU0.A ; IMM(1) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(op_chk2) -> GCU0.TRIG_JUMP
-    NOP
+op_sll:
     r39 -> SHIFT0.A ; r40 -> SHIFT0.TRIG_SLL
     NOP
     SHIFT0.RES -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
-op_chk2:
-    r38 -> ALU0.A ; IMM(2) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(op_chk3) -> GCU0.TRIG_JUMP
-    NOP
+op_slt:
     r39 -> ALU0.A ; r40 -> ALU0.TRIG_CMP_LTS
     NOP
+    ALU0.RES -> r0[ind]
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
-    Z? IMM(0) -> r0[ind]
-    NZ? IMM(1) -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
-    NOP
-op_chk3:
-    r38 -> ALU0.A ; IMM(3) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(op_chk4) -> GCU0.TRIG_JUMP
-    NOP
+op_sltu:
     r39 -> ALU0.A ; r40 -> ALU0.TRIG_CMP_LTU
     NOP
+    ALU0.RES -> r0[ind]
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
-    Z? IMM(0) -> r0[ind]
-    NZ? IMM(1) -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
-    NOP
-op_chk4:
-    r38 -> ALU0.A ; IMM(4) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(op_chk5) -> GCU0.TRIG_JUMP
-    NOP
+op_xor:
     r39 -> ALU0.A ; r40 -> ALU0.TRIG_XOR
     NOP
     ALU0.RES -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
-op_chk5:
-    r38 -> ALU0.A ; IMM(5) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(op_chk6) -> GCU0.TRIG_JUMP
-    NOP
-    r35 -> ALU0.A ; IMM(0x40000000) -> r41
-    r41 -> ALU0.TRIG_AND
+op_sr:
+    r35 -> ALU0.A ; r46 -> ALU0.TRIG_AND
     NOP
     NOP
     NZ? r39 -> SHIFT0.A ; NZ? r40 -> SHIFT0.TRIG_SRA
     Z? r39 -> SHIFT0.A ; Z? r40 -> SHIFT0.TRIG_SRL
     NOP
     SHIFT0.RES -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
-op_chk6:
-    r38 -> ALU0.A ; IMM(6) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(op_and) -> GCU0.TRIG_JUMP
-    NOP
+op_or:
     r39 -> ALU0.A ; r40 -> ALU0.TRIG_OR
     NOP
     ALU0.RES -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
 op_and:
     r39 -> ALU0.A ; r40 -> ALU0.TRIG_AND
     NOP
     ALU0.RES -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
 
 exec_branch:
     r35 -> SHIFT0.A ; IMM(0x0CC) -> SHIFT0.TRIG_BEXT
-    IMM(0) -> ALU1.A
-    RFR0[ind] -> r31 ; RFR1[ind] -> ALU1.TRIG_ADD
-    SHIFT0.RES -> r38
-    r31 -> r39
-    ALU1.RES -> r40
-    r38 -> ALU0.A ; IMM(0) -> ALU0.TRIG_CMP_EQ
+    r49 -> GCU0.TRIG_TBL_BASE ; RFR0[ind] -> r31 ; RFR1[ind] -> r40
+    r31 -> r39 ; SHIFT0.RES -> GCU0.TRIG_TBL_JUMP
     NOP
-    NOP
-    Z? IMM(br_chk1) -> GCU0.TRIG_JUMP
-    NOP
+br_tbl:
+    IMM(br_beq) -> GCU0.TRIG_JUMP
+    IMM(br_bne) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
+    IMM(br_blt) -> GCU0.TRIG_JUMP
+    IMM(br_bge) -> GCU0.TRIG_JUMP
+    IMM(br_bltu) -> GCU0.TRIG_JUMP
+    IMM(br_bgeu) -> GCU0.TRIG_JUMP
+br_beq:
     r39 -> ALU0.A ; r40 -> ALU0.TRIG_CMP_EQ
     IMM(br_eval_nz) -> GCU0.TRIG_JUMP
     NOP
-br_chk1:
-    r38 -> ALU0.A ; IMM(1) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(br_chk4) -> GCU0.TRIG_JUMP
-    NOP
+br_bne:
     r39 -> ALU0.A ; r40 -> ALU0.TRIG_CMP_EQ
     IMM(br_eval_z) -> GCU0.TRIG_JUMP
     NOP
-br_chk4:
-    r38 -> ALU0.A ; IMM(4) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(br_chk5) -> GCU0.TRIG_JUMP
-    NOP
+br_blt:
     r39 -> ALU0.A ; r40 -> ALU0.TRIG_CMP_LTS
     IMM(br_eval_nz) -> GCU0.TRIG_JUMP
     NOP
-br_chk5:
-    r38 -> ALU0.A ; IMM(5) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? IMM(br_chk6) -> GCU0.TRIG_JUMP
-    NOP
+br_bge:
     r39 -> ALU0.A ; r40 -> ALU0.TRIG_CMP_LTS
     IMM(br_eval_z) -> GCU0.TRIG_JUMP
     NOP
-br_chk6:
-    r38 -> ALU0.A ; IMM(6) -> ALU0.TRIG_CMP_EQ
-    NOP
-    NOP
-    Z? r39 -> ALU0.A ; Z? r40 -> ALU0.TRIG_CMP_LTU
-    Z? IMM(br_eval_z) -> GCU0.TRIG_JUMP
+br_bltu:
     r39 -> ALU0.A ; r40 -> ALU0.TRIG_CMP_LTU
+    IMM(br_eval_nz) -> GCU0.TRIG_JUMP
+    NOP
+br_bgeu:
+    r39 -> ALU0.A ; r40 -> ALU0.TRIG_CMP_LTU
+    IMM(br_eval_z) -> GCU0.TRIG_JUMP
+    NOP
 br_eval_nz:
     NOP
     NZ? IMM(br_taken) -> GCU0.TRIG_JUMP
     NOP
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
 br_eval_z:
     NOP
     Z? IMM(br_taken) -> GCU0.TRIG_JUMP
     NOP
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
 
 br_taken:
@@ -585,7 +502,7 @@ br_taken:
     NZ? r38 -> ALU0.TRIG_OR
     NOP
     NZ? ALU0.RES -> r37
-    r33 -> ALU0.A ; r37 -> ALU0.TRIG_ADD
+    r43 -> ALU0.A ; r37 -> ALU0.TRIG_ADD
     NOP
     ALU0.RES -> r33
     IMM(fetch_loop) -> GCU0.TRIG_JUMP
@@ -603,7 +520,7 @@ exec_load:
     NOP
     NOP
     LSU0.RDATA -> r0[ind]
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
 
 exec_store:
@@ -626,7 +543,7 @@ exec_store:
     ALU0.RES -> ALU0.A ; IMM(0x3FC) -> ALU0.TRIG_AND
     IMM(0) -> LSU0.ADDR
     ALU0.RES -> LSU0.TRIG_ST_W
-    IMM(next_pc4) -> GCU0.TRIG_JUMP
+    IMM(fetch_loop) -> GCU0.TRIG_JUMP
     NOP
 
 next_pc4:

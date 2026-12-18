@@ -2,7 +2,7 @@
 .section .text.start
 .global _start
 _start:
-    li sp, 0x80007FF0
+    li sp, 0x80003FF0
     la a0, _sdata
     la a1, _edata
     la a2, _sidata
