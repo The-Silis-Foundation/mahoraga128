@@ -27,7 +27,7 @@ flowchart TB
     IMEM <--> IF --> BUS
 
     subgraph FUs["Registered Functional Units & Shared RF"]
-        direction LR
+        direction TB
         RF["Shared RF\n(64xXLEN, 4R/1W)"]
         ALU["ALU_SWAR\n(Scalar & SWAR)"]
         SHF["SHIFT_PERM\n(PEXT, BEXT, CLZ)"]
