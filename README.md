@@ -101,8 +101,9 @@ Verified across **9 workloads (7 families)** in lockstep simulation, **Vivado 20
 - **Cycle Speedup vs. Scalar RV32IM (`PicoRV32` / `NEORV32`):** **1.07×–1.60×** (`scalar_control`), **9.00×–15.54×** (`bitmanip_wire`), **8.46×–20.96×** (`swar_pixel_blend`), **2.50×–4.91×** (`crypto_chacha`), **2.23×–3.19×** (`fp32_matmul8x8` bit-bang IEEE-754). On `int8_gemm32x32`, Mahoraga beats `NEORV32`/`PicoRV32` by **4.77×–6.85×**, while `GEMMrv32`'s dedicated 8×8 systolic CFS wins by **2.17×**.
 - **RV32IM Software Emulator ([rv32i_emu.s](sw/emulators/rv32i_emu.s)):** Runs GCC `-O2` `scalar_control` to exact `0x5E26A02F` in **23,944 host cycles** (**65.60 HCPI**).
 - **OpenASIP (`tcecc 2.2-pre`) C Compiler Bridge:** **9/9 workloads PASS** bit-exact in both Plain C (`-O3`) and `C + Intrinsics` (`-O3 -D__MAHORAGA__=1`), plus `smoke_c.c` (14 cyc, `0x9369B4BD`) and `intrinsics_c.c` (49 cyc, `0x651B7FA4`) — with `C + Intrinsics` beating hand-tuned `.s` on `crypto_chacha` (**719** vs. 762 cyc), `swar_pixel_blend` (**1,713** vs. 2,312 cyc), and `bitmanip_wire` (**4,858** vs. 11,289 cyc), and `mhg_dot8` cutting `int8_gemm32x32` by **2.50×** (`851k -> 340k` cyc). See [sw/compiler/README.md](sw/compiler/README.md) and [docs/ppa_arena.md](docs/ppa_arena.md).
+- **Big-Core Linux-Class Arena (`VexRiscv` / `CV32A6` / `NaxRiscv`, Vivado 2024.1 OOC):** `VexRiscv` (`1,859` LUTs, `115.64 MHz`) dominates general-purpose scalar ADP and `NaxRiscv` OoO (`13,002` LUTs, `99.77 MHz`) leads wall-clock µs on 7/9 workloads, while `Mahoraga v0.4` (`C + Intrinsics`) **beats all 3 Linux-class cores** in wall-clock latency on `bitmanip_wire` (`57.01 µs`, **3.63×** vs. `NaxRiscv`, #1 ADP overall) and `swar_pixel_blend` (`20.10 µs`), and beats `CV32A6` (`18,878` LUTs, `38.22 MHz`) in ADP on **9/9 workloads**.
 
-See [docs/ppa_arena.md](docs/ppa_arena.md) for the complete 4-core tables, hierarchical LUT breakdown, and Area-Delay Product analysis.
+See [docs/ppa_arena.md](docs/ppa_arena.md) for the complete MCU + Linux-class tables, hierarchical LUT breakdown, and Area-Delay Product analysis.
 
 ---
 

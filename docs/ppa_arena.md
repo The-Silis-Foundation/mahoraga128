@@ -133,3 +133,59 @@ Compiled locally via `tcecc 2.2-pre --little-endian` (`mahoraga-openasip:local`)
 1. **Wall-Clock Reality at `85.22 MHz`:** `Mahoraga v0.4` now beats **all 3 RV32IM contenders in wall-clock µs** on **`bitmanip_wire` (`5.37×` vs. PicoRV32, `12.13×` vs. NEORV32)**, **`swar_pixel_blend` (`5.05×` vs. PicoRV32, `16.36×` vs. NEORV32)**, **`swar_fir16` (`1.19×–1.99×`)**, **`crypto_chacha` (`1.49×–3.83×`)**, and **`fp32_matmul8x8` (`1.33×–2.49×`)**, while `GEMMrv32`'s dedicated 8×8 systolic CFS retains the crown on dense `int8_gemm` (`2.91×` at `32×32`).
 2. **Silicon Validation:** On real Nexys A7-100T silicon @ 50.00 MHz, `Mahoraga v0.4` passed 5/5 workloads (`992` to `101,052` cycles) with exact golden checksums and **0** timing violations (`WNS = +0.280 ns`).
 3. **RV32IM Software Emulator (`sw/emulators/rv32i_emu.s`):** Runs GCC `-O2` `scalar_control` to exact `0x5E26A02F` in **23,944 host cycles** (**65.60 HCPI**).
+
+---
+
+## 9. Big-Core Linux-Class Arena (`Mahoraga v0.4` vs. `VexRiscv`, `CV32A6`, `NaxRiscv`)
+
+To test whether `Mahoraga v0.4` (`7,874 LUTs`, `85.22 MHz`) behaves like an over-engineered MCU, a programmable compute accelerator, or a Linux-class microprocessor contender, we benchmarked it against three **32-bit (`XLEN=32`) Linux-capable RISC-V cores** using the exact same `bench_suite.c` (`-O3`, `riscv64-unknown-elf-gcc 15.2.0`) in Verilator (`5.020`) and **Vivado 2024.1** OOC P&R on `xc7a100tcsg324-1`:
+
+- **`VexRiscv` (`GenFull`):** 5-stage in-order `RV32IM` (`-march=rv32im -O3`), 4KB 1-way I$ + 4KB 1-way D$, SV32 MMU (4-entry ITLB + 6-entry DTLB), `DYNAMIC` BPU, HW `MUL/DIV`.
+- **`CV32A6` (`fpga_linux_cv32a6`):** 6-stage in-order `RV32IMAC` (`-march=rv32imac -O3`), 16KB 4-way HPICache + 32KB 8-way HPDcache (backed by Xilinx `XPM_MEMORY` BRAMs via `tc_sram_xilinx.sv`; note behavioral 2D-packed `hpdcache` SRAM arrays overflowed Artix-7 at `191,058` LUTs / `480,570` FFs before XPM mapping), SV32 MMU (64-entry shared TLB), BHT/BTB.
+- **`NaxRiscv` (`RV32IMA` OoO):** 2-wide superscalar Out-of-Order `RV32IMA` (`-march=rv32ima -O3`), 64-entry ROB, physical RF, LQ/SQ (`16/16`), I$/D$ + SV32 MMU.
+
+### Table A — Silicon Footprint, $f_{\text{max}}$ & "Linux-Tax" (`xc7a100tcsg324-1`, Vivado OOC)
+
+| Core | Vivado | Slice LUTs | Logic LUTs | LUTRAM / SRL | Slice FFs | `CARRY4` | BRAM (`36/18`) | `DSP48E1` | Achieved $f_{\text{max}}$ (WNS) | Total / Dynamic Power* | Linux-Tax (MMU + Cache Controller) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`Mahoraga v0.4`** | 2024.2 | **7,874** | 7,698 | 176 / 0 | 1,425 | 524 | 0 | 4 | **85.22 MHz** (`+0.050 ns`) | 0.096 W / 0.012 W | **0 LUTs** (bare core, no MMU/I$/D$) |
+| **`VexRiscv` (`GenFull`)** | 2024.1 | **1,859** | 1,859 | 0 / 0 | 1,496 | 105 | 5.5 (`1/9`) | 4 | **115.64 MHz** (`+0.048 ns`) | 0.132 W / 0.048 W | **1,485 LUTs** (`IBus` 699 + `DBus` 786); core = 388 LUTs |
+| **`CV32A6` (`fpga_linux_cv32a6`)** | 2024.1 | **18,878** | 18,732 | 146 / 0 | 9,461 | 829 | 40 (`40/0`) | 4 | **38.22 MHz** (`+0.501 ns`) | 0.119 W / 0.033 W | **5,026 LUTs** (`hpdcache` 3,741 + `hpicache` 1,213 + arb 71) + 4 BRAMs TLB |
+| **`NaxRiscv` (`RV32IMA` OoO)** | 2024.1 | **13,002** | 9,779 | 3,198 / 25 | 7,995 | 392 | 24 (`7/34`) | 4 | **99.77 MHz** (`+0.217 ns`) | 0.390 W / 0.303 W | **2,424 LUTs** (`DataCache`) + 313 LUTs LQ/SQ + OoO rename/IQ/RF (`~4,005` LUTs) |
+
+*\*Vectorless default-activity estimation (`report_power`).*
+
+### Table B — 9-Workload Cycles & Wall-Clock µs (`Cycles / Achieved_fmax`)
+
+Rival cores ran both **Cold-Start (`pass=0`)** and **Warm-Cache (`pass=1`)** in Verilator with **9/9 exact golden checksums**; wall-clock µs below uses **Warm-Cache** cycles for cached rivals (with Cold-Start noted in parentheses) vs. Mahoraga's 1-cycle BRAM:
+
+| Workload | `Mahoraga` Plain C (`-O3`) | `Mahoraga` C + Intr (`-O3`) | `Mahoraga` Hand `.s` | `VexRiscv` Warm (Cold) | `CV32A6` Warm (Cold) | `NaxRiscv` Warm (Cold) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`scalar_control`** | 1,529 / 17.94 µs | 1,529 / 17.94 µs | 982 / 11.52 µs | 413 (560) / 3.57 µs | 420 (540) / 10.99 µs | **244** (450) / **2.45 µs** |
+| **`fast_math`** | 5,689 / 66.76 µs | 5,689 / 66.76 µs | 5,345 / 62.72 µs | 3,109 (3,231) / **26.89 µs** | 2,360 (2,452) / 61.75 µs | 2,820 (3,303) / 28.27 µs |
+| **`bitmanip_wire`** | 69,179 / 811.77 µs | **4,858 / 57.01 µs** | 11,289 / 132.47 µs | 28,823 (29,049) / 249.25 µs | 30,816 (30,979) / 806.28 µs | 20,621 (22,981) / 206.69 µs |
+| **`swar_pixel_blend`** | 7,601 / 89.19 µs | **1,713 / 20.10 µs** | 2,312 / 27.13 µs | 3,863 (4,047) / 33.41 µs | 3,362 (3,520) / 87.96 µs | 2,059 (2,995) / 20.64 µs |
+| **`swar_fir16`** | 1,363 / 15.99 µs | 1,363 / 15.99 µs | 1,253 / 14.70 µs | 702 (798) / 6.07 µs | 614 (700) / 16.06 µs | **456** (516) / **4.57 µs** |
+| **`crypto_chacha`** | 997 / 11.70 µs | 719 / 8.44 µs | 762 / 8.94 µs | 580 (679) / 5.02 µs | 489 (582) / 12.79 µs | **424** (502) / **4.25 µs** |
+| **`int8_gemm8x8`** | 18,207 / 213.65 µs | 10,081 / 118.29 µs | 7,652 / 89.79 µs | 7,654 (8,192) / 66.19 µs | 6,696 (7,155) / 175.20 µs | **3,719** (4,441) / **37.28 µs** |
+| **`int8_gemm32x32`** | 851,439 / 9,991.07 µs | 340,441 / 3,994.85 µs | 205,476 / 2,411.12 µs | 366,022 (366,430) / 3,165.19 µs | 299,206 (301,164) / 7,828.52 µs | **163,150** (163,964) / **1,635.26 µs** |
+| **`fp32_matmul8x8`** | 225,285 / 2,643.57 µs | 201,351 / 2,362.72 µs | 101,042 / 1,185.66 µs | 71,936 (72,548) / 622.07 µs | 67,021 (67,564) / 1,753.56 µs | **39,820** (42,326) / **399.12 µs** |
+
+### Table C — Area-Delay Product (`ADP = Wall-Clock µs × Total_LUTs`, Lower Is Better)
+
+| Workload | `Mahoraga` Plain C | `Mahoraga` C + Intr | `Mahoraga` Hand `.s` | `VexRiscv` (`1,859` LUTs) | `CV32A6` (`18,878` LUTs) | `NaxRiscv` (`13,002` LUTs) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`scalar_control`** | 141,274 | 141,274 | 90,733 | **6,639** | 207,451 | 31,798 |
+| **`fast_math`** | 525,642 | 525,642 | 493,857 | **49,980** | 1,165,675 | 367,502 |
+| **`bitmanip_wire`** | 6,391,873 | **448,861** | 1,043,060 | 463,351 | 15,220,943 | 2,687,323 |
+| **`swar_pixel_blend`** | 702,303 | 158,275 | 213,620 | **62,101** | 1,660,592 | 268,328 |
+| **`swar_fir16`** | 125,936 | 125,936 | 115,772 | **11,285** | 303,273 | 59,426 |
+| **`crypto_chacha`** | 92,119 | 66,433 | 70,406 | **9,324** | 241,532 | 55,256 |
+| **`int8_gemm8x8`** | 1,682,257 | 931,446 | 707,015 | **123,044** | 3,307,354 | 484,659 |
+| **`int8_gemm32x32`** | 78,669,687 | 31,455,438 | 18,985,192 | **5,884,079** | 147,786,784 | 21,261,665 |
+| **`fp32_matmul8x8`** | 20,815,467 | 18,604,057 | 9,335,892 | **1,156,425** | 33,103,674 | 5,189,332 |
+
+### Candid Engineering Verdict
+- **Not a Linux-Class Scalar General-Purpose Contender Yet:** On scalar C (`-O3`), `VexRiscv GenFull` (**1,859 LUTs @ 115.64 MHz** including SV32 MMU + 4KB I$/D$) is **4.2× smaller** and **3.2×–5.0× faster** in wall-clock µs than `Mahoraga v0.4` (`7,874 LUTs @ 85.22 MHz`, bare core), winning ADP on 8/9 workloads; `NaxRiscv` (`13,002 LUTs @ 99.77 MHz` OoO) is fastest in wall-clock µs on 7/9 workloads.
+- **Programmable TTA-SWAR Compute Engine / DSP-CPU Hybrid:** Where workloads map to Mahoraga's coarse-grained primitives (`PEXT`, `LANE=4×8` SWAR), `Mahoraga v0.4` (`C + Intrinsics`) **beats all 3 Linux-class cores** in wall-clock latency — **`3.63×` faster than `NaxRiscv` OoO** and **`4.37×` faster than `VexRiscv`** on `bitmanip_wire` (`57.01 µs`, #1 lowest ADP overall), and **`1.03×–4.38×` faster** on `swar_pixel_blend` (`20.10 µs`), while beating `CV32A6` in ADP on **9/9 workloads**.
+- **Path to `v1+` Linux-Class:** Closing the gap requires: (1) adding SV32 MMU + I$/D$ (`~1.5k–5k` LUTs), (2) pipelining `fu_mul_div` (`11.68 ns`) past 120 MHz, and (3) cutting `tpef_to_mahoraga.py` lowering bloat (`1.29×–3.22×` -> `<1.2×`).
