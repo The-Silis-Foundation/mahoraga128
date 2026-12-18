@@ -17,25 +17,28 @@ from typing import Dict, List, Optional, Tuple
 LANE_MAP = {"1X": 0, "1X32": 0, "2X": 1, "2X16": 1, "4X": 2, "4X8": 2, "8X": 3, "8X4": 3}
 
 GUARD_MAP = {
-    "ALWAYS": 0, "Z": 1, "NZ": 2, "C": 3,
-    "NC": 4, "ANY": 5, "ALL": 6, "EVENT": 7,
+    "ALWAYS": 0, "Z": 1, "NZ": 2, "B0": 3,
+    "NB0": 4, "ANY": 5, "NB1": 6, "B1": 7,
+    # Legacy aliases
+    "C": 3, "NC": 4, "EVENT": 7,
 }
 
 # Per-bus local source socket maps (index 0..7)
 BUS_SRC_MAP: List[List[str]] = [
-    ["NONE", "IMM", "RFR0", "RFR1", "ALU0.RES", "ALU1.RES", "LSU0.RDATA", "GCU0.CSR"],
+    ["NONE", "IMM", "RFR0", "RFR2", "ALU0.RES", "ALU1.RES", "LSU0.RDATA", "GCU0.CSR"],
     ["NONE", "IMM", "RFR1", "RFR2", "ALU0.RES", "SHIFT0.RES", "LSU1.RDATA", "GCU0.PC"],
-    ["NONE", "IMM", "RFR2", "RFR3", "ALU1.RES", "SHIFT0.RES", "MUL0.RES", "LSU0.RDATA"],
-    ["NONE", "IMM", "RFR0", "RFR3", "ALU0.RES", "MUL0.RES", "LSU1.RDATA", "GCU0.CSR"],
-    ["NONE", "IMM", "RFR0", "RFR1", "ALU0.RES", "ALU1.RES", "SHIFT0.RES", "LSU0.RDATA"],
-    ["NONE", "IMM", "RFR2", "RFR3", "ALU0.RES", "ALU1.RES", "MUL0.RES", "LSU1.RDATA"],
+    ["NONE", "IMM", "RFR0", "RFR2", "ALU1.RES", "SHIFT0.RES", "MUL0.RES", "LSU0.RDATA"],
+    ["NONE", "IMM", "RFR0", "RFR3", "ALU0.RES", "MUL0.RES", "LSU1.RDATA", "B0"],
+    ["NONE", "IMM", "RFR0", "RFR2", "ALU0.RES", "ALU1.RES", "SHIFT0.RES", "LSU0.RDATA"],
+    ["NONE", "IMM", "RFR0", "RFR3", "ALU0.RES", "ALU1.RES", "MUL0.RES", "LSU1.RDATA"],
     ["NONE", "IMM", "RFR0", "RFR2", "ALU0.RES", "SHIFT0.RES", "LSU0.RDATA", "GCU0.PC"],
-    ["NONE", "IMM", "RFR1", "RFR3", "ALU1.RES", "MUL0.RES", "LSU1.RDATA", "GCU0.CSR"],
+    ["NONE", "IMM", "RFR1", "RFR3", "ALU1.RES", "MUL0.RES", "LSU1.RDATA", "B1"],
 ]
 
 ALU_OPS = [
     "ADD", "SUB", "ADD_SAT", "SUB_SAT", "MIN", "MAX", "AND", "OR",
     "XOR", "NOT", "CMP_EQ", "CMP_LTU", "CMP_LTS", "SELECT_MASK",
+    "CMP_GTU", "CMP_GTS",
 ]
 SHIFT_OPS = [
     "SLL", "SRL", "SRA", "ROL", "ROR", "BEXT", "BINS", "PEXT",
@@ -49,40 +52,49 @@ BUS_DST_MAP: List[Dict[str, int]] = [
     # BUS0 (5b)
     {
         "NONE": 0, "RFW0": 1, "RF_IND": 2, "ALU0.A": 3, "ALU0.M": 4,
-        **{f"ALU0.TRIG_{op}": 5 + i for i, op in enumerate(ALU_OPS)},
+        **{f"ALU0.TRIG_{op}": 5 + i for i, op in enumerate(ALU_OPS[:14])},
         "ALU1.A": 19, "LSU0.ADDR": 20, "GCU0.A": 21,
+        "RFW1": 22, "B0": 23, "B1": 24,
+        "ALU0.TRIG_CMP_GTU": 25, "ALU0.TRIG_CMP_GTS": 26,
     },
     # BUS1 (5b)
     {
         "NONE": 0, "RFW0": 1, "RF_IND": 2, "ALU1.A": 3, "ALU1.M": 4,
-        **{f"ALU1.TRIG_{op}": 5 + i for i, op in enumerate(ALU_OPS)},
+        **{f"ALU1.TRIG_{op}": 5 + i for i, op in enumerate(ALU_OPS[:14])},
         "ALU0.A": 19, "SHIFT0.A": 20, "LSU1.ADDR": 21,
+        "RFW1": 22, "B0": 23, "B1": 24,
+        "ALU1.TRIG_CMP_GTU": 25, "ALU1.TRIG_CMP_GTS": 26,
     },
     # BUS2 (5b)
     {
         "NONE": 0, "RFW0": 1, "RF_IND": 2, "SHIFT0.A": 3, "SHIFT0.C": 4,
         **{f"SHIFT0.TRIG_{op}": 5 + i for i, op in enumerate(SHIFT_OPS)},
         "ALU0.A": 20, "ALU1.A": 21,
+        "RFW1": 22, "B0": 23, "B1": 24,
     },
     # BUS3 (4b)
     {
         "NONE": 0, "RFW0": 1, "RF_IND": 2, "MUL0.A": 3,
         **{f"MUL0.TRIG_{op}": 4 + i for i, op in enumerate(MUL_OPS)},
+        "RFW1": 14,
     },
     # BUS4 (4b)
     {
         "NONE": 0, "RFW0": 1, "LSU0.ADDR": 2, "LSU0.WDATA": 3,
         **{f"LSU0.TRIG_{op}": 4 + i for i, op in enumerate(LSU_OPS)},
+        "RFW1": 14,
     },
     # BUS5 (4b)
     {
         "NONE": 0, "RFW0": 1, "LSU1.ADDR": 2, "LSU1.WDATA": 3,
         **{f"LSU1.TRIG_{op}": 4 + i for i, op in enumerate(LSU_OPS)},
+        "RFW1": 14,
     },
     # BUS6 (4b)
     {
         "NONE": 0, "RFW0": 1, "RF_IND": 2, "GCU0.A": 3,
         **{f"GCU0.TRIG_{op}": 4 + i for i, op in enumerate(GCU_OPS)},
+        "RFW1": 10, "B0": 11, "B1": 12,
     },
     # BUS7 (3b)
     {
@@ -196,10 +208,13 @@ def assemble_lines(lines: List[str]) -> List[int]:
 
             moves.append((guard, lhs, rhs))
 
-        # Resolve RF writes and collect RF read keys
-        rf_read_keys: List[Tuple[int, int]] = []
-        rfw_port: Tuple[int, int] = (0, 0)
-        rfw_used = False
+        # Resolve RF writes (RF_A: r0..31 -> RFW0, RF_B: r32..63 -> RFW1) and RF reads
+        rf_read_a: List[Tuple[int, int]] = []
+        rf_read_b: List[Tuple[int, int]] = []
+        rfw0_port: Tuple[int, int] = (0, 0)
+        rfw1_port: int = 0
+        rfw0_used = False
+        rfw1_used = False
 
         # Each move: (guard, src_is_rf, src_key_or_name, dst_sock)
         resolved_moves = []
@@ -210,12 +225,22 @@ def assemble_lines(lines: List[str]) -> List[int]:
                 ind = 1 if m_src.group(2) else 0
                 if not (0 <= idx < 64):
                     raise ValueError(f"Line {lineno}: RF index out of range: {idx}")
-                key = (idx, ind)
-                if key not in rf_read_keys:
-                    if len(rf_read_keys) >= 4:
-                        raise ValueError(f"Line {lineno}: exceeded 4 RF read ports")
-                    rf_read_keys.append(key)
-                src_info = (True, key)
+                if idx < 32:
+                    key = (idx, ind)
+                    if key not in rf_read_a:
+                        if len(rf_read_a) >= 2:
+                            raise ValueError(f"Line {lineno}: exceeded 2 RF_A (r0..31) read ports")
+                        rf_read_a.append(key)
+                    src_info = (True, key)
+                else:
+                    if ind != 0:
+                        raise ValueError(f"Line {lineno}: RF_B (r32..63) does not support +ind")
+                    key = (idx, 0)
+                    if key not in rf_read_b:
+                        if len(rf_read_b) >= 2:
+                            raise ValueError(f"Line {lineno}: exceeded 2 RF_B (r32..63) read ports")
+                        rf_read_b.append(key)
+                    src_info = (True, key)
             else:
                 src_info = (False, src_s.upper())
 
@@ -225,11 +250,20 @@ def assemble_lines(lines: List[str]) -> List[int]:
                 ind = 1 if m_dst.group(2) else 0
                 if not (0 <= idx < 64):
                     raise ValueError(f"Line {lineno}: RF index out of range: {idx}")
-                if rfw_used and rfw_port != (idx, ind):
-                    raise ValueError(f"Line {lineno}: exceeded 1 RF write port")
-                rfw_used = True
-                rfw_port = (idx, ind)
-                dst_sock = "RFW0"
+                if idx < 32:
+                    if rfw0_used and rfw0_port != (idx, ind):
+                        raise ValueError(f"Line {lineno}: exceeded 1 RF_A (RFW0) write port")
+                    rfw0_used = True
+                    rfw0_port = (idx, ind)
+                    dst_sock = "RFW0"
+                else:
+                    if ind != 0:
+                        raise ValueError(f"Line {lineno}: RF_B (r32..63) does not support +ind")
+                    if rfw1_used and rfw1_port != (idx - 32):
+                        raise ValueError(f"Line {lineno}: exceeded 1 RF_B (RFW1) write port")
+                    rfw1_used = True
+                    rfw1_port = idx - 32
+                    dst_sock = "RFW1"
             else:
                 dst_sock = dst_s.upper()
 
@@ -281,7 +315,8 @@ def assemble_lines(lines: List[str]) -> List[int]:
                                     return res
                                 del used_bus[b]
                         else:
-                            for p in range(4):
+                            port_range = (0, 1) if s_val[0] < 32 else (2, 3)
+                            for p in port_range:
                                 if p in used_ports:
                                     continue
                                 pname = f"RFR{p}"
@@ -306,7 +341,10 @@ def assemble_lines(lines: List[str]) -> List[int]:
             raise ValueError(f"Line {lineno}: could not schedule moves onto buses: {resolved_moves} (imm={imm_val})")
 
         fmt, bus_map, port_to_key = assigned
-        rfr_ports = [port_to_key.get(p, (0, 0)) for p in range(4)]
+        rfr0_idx, rfr0_ind = port_to_key.get(0, (0, 0))
+        rfr1_idx, rfr1_ind = port_to_key.get(1, (0, 0))
+        rfr2_idx, _        = port_to_key.get(2, (32, 0))
+        rfr3_idx, _        = port_to_key.get(3, (32, 0))
 
         # Build 128-bit word
         word = 0
@@ -315,13 +353,14 @@ def assemble_lines(lines: List[str]) -> List[int]:
         word |= (repeat & 0xF) << 120
         word |= (halt & 0x1) << 119
 
-        # RF Index group [118:84]
-        for p in range(4):
-            idx, ind = rfr_ports[p]
-            shift = 112 - p * 7
-            word |= ((ind & 0x1) << 6 | (idx & 0x3F)) << shift
-        w_idx, w_ind = rfw_port
-        word |= ((w_ind & 0x1) << 6 | (w_idx & 0x3F)) << 84
+        # Split Dual-Bank RF Index group [116:84]
+        word |= (((rfr0_ind & 0x1) << 5) | (rfr0_idx & 0x1F)) << 111
+        word |= (((rfr1_ind & 0x1) << 5) | (rfr1_idx & 0x1F)) << 105
+        word |= ((rfr2_idx - 32) & 0x1F) << 100
+        word |= ((rfr3_idx - 32) & 0x1F) << 95
+        w0_idx, w0_ind = rfw0_port
+        word |= (((w0_ind & 0x1) << 5) | (w0_idx & 0x1F)) << 89
+        word |= (rfw1_port & 0x1F) << 84
 
         def bslot(b: int, dbits: int) -> int:
             g, s, d = bus_map.get(b, (0, 0, 0))

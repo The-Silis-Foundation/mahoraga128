@@ -12,6 +12,7 @@ loop:
     r2 -> MUL0.A
     IMM(7919) -> MUL0.TRIG_MUL
     NOP
+    NOP
     MUL0.RES -> ALU0.A
     IMM(100000) -> ALU0.TRIG_ADD
     NOP
@@ -23,6 +24,7 @@ loop:
     NOP
     ALU0.RES -> MUL0.A
     IMM(13) -> MUL0.TRIG_MUL
+    NOP
     NOP
     MUL0.RES -> ALU0.A
     IMM(17) -> ALU0.TRIG_ADD
@@ -96,17 +98,20 @@ sqrt_done:
     r2 -> MUL0.A
     IMM(3) -> MUL0.TRIG_MUL
     NOP
+    NOP
     MUL0.RES -> ALU0.A
     IMM(5) -> ALU0.TRIG_ADD
     NOP
     ALU0.RES -> MUL0.A
     r2 -> MUL0.TRIG_MUL
     NOP
+    NOP
     MUL0.RES -> ALU0.A
     IMM(7) -> ALU0.TRIG_ADD
     NOP
     ALU0.RES -> MUL0.A
     r2 -> MUL0.TRIG_MUL
+    NOP
     NOP
     MUL0.RES -> ALU0.A
     IMM(11) -> ALU0.TRIG_ADD
@@ -126,6 +131,7 @@ sqrt_done:
     NOP
     ALU0.RES -> MUL0.A
     r20 -> MUL0.TRIG_MUL
+    NOP
     NOP
     MUL0.RES -> SHIFT0.A
     IMM(13) -> SHIFT0.TRIG_SRL

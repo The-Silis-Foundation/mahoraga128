@@ -18,6 +18,7 @@ init_c:
     r2 -> MUL0.A
     IMM(3) -> MUL0.TRIG_MUL
     NOP
+    NOP
     MUL0.RES -> ALU0.A ; r3 -> ALU0.TRIG_ADD
     NOP
     ALU0.RES -> ALU0.A ; IMM(0x1F) -> ALU0.TRIG_AND
@@ -31,6 +32,7 @@ init_c:
     # valB = ((c + r*5) & 0x1F) - 16
     r2 -> MUL0.A
     IMM(5) -> MUL0.TRIG_MUL
+    NOP
     NOP
     MUL0.RES -> ALU0.A ; r3 -> ALU0.TRIG_ADD
     NOP
@@ -134,6 +136,7 @@ gemm_k:
     NOP
     ALU0.RES -> MUL0.A
     r24 -> MUL0.TRIG_MUL
+    NOP
     NOP
     MUL0.RES -> SHIFT0.A
     IMM(13) -> SHIFT0.TRIG_SRL

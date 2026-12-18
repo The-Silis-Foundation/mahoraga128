@@ -144,6 +144,10 @@ architecture rtl of mahoraga_core is
   signal gcu_trig_we  : std_logic := '0';
   signal gcu_trig_op  : std_logic_vector(2 downto 0) := (others => '0');
   signal gcu_trig_b   : xlen_t := (others => '0');
+  signal b0_we        : std_logic := '0';
+  signal b0_data      : std_logic := '0';
+  signal b1_we        : std_logic := '0';
+  signal b1_data      : std_logic := '0';
 
 begin
 
@@ -200,16 +204,21 @@ begin
   repeat_f <= active_inst(123 downto 120);
   halt_f   <= active_inst(119);
 
-  rfr_ind(0)  <= active_inst(118);
-  rfr_addr(0) <= active_inst(117 downto 112);
-  rfr_ind(1)  <= active_inst(111);
-  rfr_addr(1) <= active_inst(110 downto 105);
-  rfr_ind(2)  <= active_inst(104);
-  rfr_addr(2) <= active_inst(103 downto 98);
-  rfr_ind(3)  <= active_inst(97);
-  rfr_addr(3) <= active_inst(96 downto 91);
-  rfw_ind(0)  <= active_inst(90);
-  rfw_addr(0) <= active_inst(89 downto 84);
+  -- Split Dual-Bank RF_IDX [116:84]:
+  -- RFR0 [116:111] (IND+5b), RFR1 [110:105] (IND+5b), RFR2 [104:100] (5b),
+  -- RFR3 [99:95] (5b), RFW0 [94:89] (IND+5b), RFW1 [88:84] (5b)
+  rfr_ind(0)  <= active_inst(116);
+  rfr_addr(0) <= '0' & active_inst(115 downto 111);
+  rfr_ind(1)  <= active_inst(110);
+  rfr_addr(1) <= '0' & active_inst(109 downto 105);
+  rfr_ind(2)  <= '0';
+  rfr_addr(2) <= '1' & active_inst(104 downto 100);
+  rfr_ind(3)  <= '0';
+  rfr_addr(3) <= '1' & active_inst(99 downto 95);
+  rfw_ind(0)  <= active_inst(94);
+  rfw_addr(0) <= '0' & active_inst(93 downto 89);
+  rfw_ind(1)  <= '0';
+  rfw_addr(1) <= '1' & active_inst(88 downto 84);
 
   -- ---------------------------------------------------------------------------
   -- Format-Multiplexed Move Slots & Immediate Decode
@@ -357,6 +366,8 @@ begin
           if N_LSU > 1 then bus_data(b) <= lsu_rdata(1); else bus_data(b) <= (others => '0'); end if;
         when SRC_GCU0_PC    => bus_data(b) <= gcu_pc_exec;
         when SRC_GCU0_CSR   => bus_data(b) <= gcu_csr;
+        when SRC_B0         => bus_data(b) <= (0 => gcu_flags.b0, others => '0');
+        when SRC_B1         => bus_data(b) <= (0 => gcu_flags.b1, others => '0');
         when others         => bus_data(b) <= (others => '0');
       end case;
     end process;
@@ -367,10 +378,14 @@ begin
   -- ---------------------------------------------------------------------------
   process (bus_active, bus_dst_code, bus_data)
   begin
-    rfw_we(0)      <= '0';
-    rfw_data(0)    <= (others => '0');
+    rfw_we         <= (others => '0');
+    rfw_data       <= (others => (others => '0'));
     rf_ind_we      <= '0';
     rf_ind_wdata   <= (others => '0');
+    b0_we          <= '0';
+    b0_data        <= '0';
+    b1_we          <= '0';
+    b1_data        <= '0';
 
     alu_a_we       <= (others => '0');
     alu_a_data     <= (others => (others => '0'));
@@ -408,7 +423,7 @@ begin
     gcu_trig_op    <= (others => '0');
     gcu_trig_b     <= (others => '0');
 
-    -- BUS0: RFW0, RF_IND, ALU0, ALU1.A, LSU0.ADDR, GCU0.A
+    -- BUS0: RFW0, RF_IND, ALU0, ALU1.A, LSU0.ADDR, GCU0.A, RFW1, B0, B1
     if bus_active(0) = '1' then
       case bus_dst_code(0) is
         when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(0);
@@ -422,11 +437,18 @@ begin
         when 19 => alu_a_we(1) <= '1'; alu_a_data(1) <= bus_data(0);
         when 20 => lsu_addr_we(0) <= '1'; lsu_addr_d(0) <= bus_data(0);
         when 21 => gcu_a_we <= '1'; gcu_a_data <= bus_data(0);
+        when 22 => rfw_we(1) <= '1'; rfw_data(1) <= bus_data(0);
+        when 23 => b0_we <= '1'; b0_data <= bus_data(0)(0);
+        when 24 => b1_we <= '1'; b1_data <= bus_data(0)(0);
+        when 25 =>
+          alu_trig_we(0) <= '1'; alu_trig_op(0) <= ALU_OP_CMP_GTU; alu_trig_b(0) <= bus_data(0);
+        when 26 =>
+          alu_trig_we(0) <= '1'; alu_trig_op(0) <= ALU_OP_CMP_GTS; alu_trig_b(0) <= bus_data(0);
         when others => null;
       end case;
     end if;
 
-    -- BUS1: RFW0, RF_IND, ALU1, ALU0.A, SHIFT0.A, LSU1.ADDR
+    -- BUS1: RFW0, RF_IND, ALU1, ALU0.A, SHIFT0.A, LSU1.ADDR, RFW1, B0, B1
     if bus_active(1) = '1' then
       case bus_dst_code(1) is
         when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(1);
@@ -440,11 +462,18 @@ begin
         when 19 => alu_a_we(0) <= '1'; alu_a_data(0) <= bus_data(1);
         when 20 => shf_a_we <= '1'; shf_a_data <= bus_data(1);
         when 21 => lsu_addr_we(1) <= '1'; lsu_addr_d(1) <= bus_data(1);
+        when 22 => rfw_we(1) <= '1'; rfw_data(1) <= bus_data(1);
+        when 23 => b0_we <= '1'; b0_data <= bus_data(1)(0);
+        when 24 => b1_we <= '1'; b1_data <= bus_data(1)(0);
+        when 25 =>
+          alu_trig_we(1) <= '1'; alu_trig_op(1) <= ALU_OP_CMP_GTU; alu_trig_b(1) <= bus_data(1);
+        when 26 =>
+          alu_trig_we(1) <= '1'; alu_trig_op(1) <= ALU_OP_CMP_GTS; alu_trig_b(1) <= bus_data(1);
         when others => null;
       end case;
     end if;
 
-    -- BUS2: RFW0, RF_IND, SHIFT0, ALU0.A, ALU1.A
+    -- BUS2: RFW0, RF_IND, SHIFT0, ALU0.A, ALU1.A, RFW1, B0, B1
     if bus_active(2) = '1' then
       case bus_dst_code(2) is
         when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(2);
@@ -457,11 +486,14 @@ begin
           shf_trig_b  <= bus_data(2);
         when 20 => alu_a_we(0) <= '1'; alu_a_data(0) <= bus_data(2);
         when 21 => alu_a_we(1) <= '1'; alu_a_data(1) <= bus_data(2);
+        when 22 => rfw_we(1) <= '1'; rfw_data(1) <= bus_data(2);
+        when 23 => b0_we <= '1'; b0_data <= bus_data(2)(0);
+        when 24 => b1_we <= '1'; b1_data <= bus_data(2)(0);
         when others => null;
       end case;
     end if;
 
-    -- BUS3: RFW0, RF_IND, MUL0 (4..13 = MUL..REMU)
+    -- BUS3: RFW0, RF_IND, MUL0 (4..13 = MUL..REMU), RFW1
     if bus_active(3) = '1' then
       case bus_dst_code(3) is
         when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(3);
@@ -471,11 +503,12 @@ begin
           mul_trig_we <= '1';
           mul_trig_op <= std_logic_vector(to_unsigned(bus_dst_code(3) - 4, 4));
           mul_trig_b  <= bus_data(3);
+        when 14 => rfw_we(1) <= '1'; rfw_data(1) <= bus_data(3);
         when others => null;
       end case;
     end if;
 
-    -- BUS4: RFW0, LSU0
+    -- BUS4: RFW0, LSU0, RFW1
     if bus_active(4) = '1' then
       case bus_dst_code(4) is
         when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(4);
@@ -485,11 +518,12 @@ begin
           lsu_trig_we(0)  <= '1';
           lsu_trig_op(0)  <= std_logic_vector(to_unsigned(bus_dst_code(4) - 4, 4));
           lsu_trig_off(0) <= bus_data(4);
+        when 14 => rfw_we(1) <= '1'; rfw_data(1) <= bus_data(4);
         when others => null;
       end case;
     end if;
 
-    -- BUS5: RFW0, LSU1
+    -- BUS5: RFW0, LSU1, RFW1
     if bus_active(5) = '1' then
       case bus_dst_code(5) is
         when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(5);
@@ -499,11 +533,12 @@ begin
           lsu_trig_we(1)  <= '1';
           lsu_trig_op(1)  <= std_logic_vector(to_unsigned(bus_dst_code(5) - 4, 4));
           lsu_trig_off(1) <= bus_data(5);
+        when 14 => rfw_we(1) <= '1'; rfw_data(1) <= bus_data(5);
         when others => null;
       end case;
     end if;
 
-    -- BUS6: RFW0, RF_IND, GCU0
+    -- BUS6: RFW0, RF_IND, GCU0, RFW1, B0, B1
     if bus_active(6) = '1' then
       case bus_dst_code(6) is
         when 1 => rfw_we(0) <= '1'; rfw_data(0) <= bus_data(6);
@@ -513,6 +548,9 @@ begin
           gcu_trig_we <= '1';
           gcu_trig_op <= std_logic_vector(to_unsigned(bus_dst_code(6) - 4, 3));
           gcu_trig_b  <= bus_data(6);
+        when 10 => rfw_we(1) <= '1'; rfw_data(1) <= bus_data(6);
+        when 11 => b0_we <= '1'; b0_data <= bus_data(6)(0);
+        when 12 => b1_we <= '1'; b1_data <= bus_data(6)(0);
         when others => null;
       end case;
     end if;
@@ -659,6 +697,10 @@ begin
         alu_fc_i     => alu_fc,
         alu_fany_i   => alu_fany,
         alu_fall_i   => alu_fall,
+        b0_we_i      => b0_we,
+        b0_data_i    => b0_data,
+        b1_we_i      => b1_we,
+        b1_data_i    => b1_data,
         lsu_wcoll_i  => lsu_wcoll_i,
         mem_err_i    => any_mem_err,
         event_i      => event_i,

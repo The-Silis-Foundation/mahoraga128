@@ -12,29 +12,31 @@
 
 start:
     # -------------------------------------------------------------------------
-    # 1. Packed 5-bit-lane RF_IND simultaneous multi-port test
-    #    rf_ind: RFW0=5 (r32+5=r37), RFR0=1 (r32+1=r33), RFR1=1 (r33+1=r34)
+    # 1. Packed 5-bit-lane RF_IND simultaneous multi-port test (on RF_A r0..31)
+    #    rf_ind: RFW0=5 (r16+5=r21), RFR0=1 (r16+1=r17), RFR1=1 (r17+1=r18)
     #    packed = 5 | (1 << 5) | (1 << 10) = 0x0425
     # -------------------------------------------------------------------------
-    IMM(0x00001000) -> r33
-    IMM(0x00000234) -> r34
+    IMM(0x00001000) -> r17
+    IMM(0x00000234) -> r18
     IMM(0x0425) -> RF_IND
-    # Single cycle: read r33 & r34 via indirect ports, trigger ALU0, write r37
-    r32[ind] -> ALU0.A ; r33[ind] -> ALU0.TRIG_ADD ; IMM(0x55) -> r32[ind]
+    # Single cycle: read r17 & r18 via indirect ports, trigger ALU0, write r21
+    r16[ind] -> ALU0.A ; r17[ind] -> ALU0.TRIG_ADD ; IMM(0x55) -> r16[ind]
     NOP
     ALU0.RES -> r1                      # r1 = 0x1234
-    r37 -> r2                           # r2 = 0x55
+    r21 -> r2                           # r2 = 0x55
 
     # -------------------------------------------------------------------------
-    # 2. CSR_RF_SINK (0x03) test: EN=1, IDX=32 (0x60)
+    # 2. CSR_RF_SINK (0x03) test: EN=1, IDX=32 (0x60) & IDX=16 (0x50)
     # -------------------------------------------------------------------------
     IMM(0x60) -> GCU0.A
     IMM(0x03) -> GCU0.TRIG_CSR_WR
     IMM(0xDEAD) -> r32                  # dropped by sink
     r32 -> r3                           # reads 0
+    IMM(0x50) -> GCU0.A
+    IMM(0x03) -> GCU0.TRIG_CSR_WR
     IMM(0) -> RF_IND
-    IMM(0xBEEF) -> r32[ind]             # indirect write to r32 dropped
-    r32[ind] -> r4                      # reads 0
+    IMM(0xBEEF) -> r16[ind]             # indirect write to r16 dropped
+    r16[ind] -> r4                      # reads 0
     # Disable sink (EN=0, IDX=32 -> 0x20)
     IMM(0x20) -> GCU0.A
     IMM(0x03) -> GCU0.TRIG_CSR_WR
@@ -55,8 +57,8 @@ start:
     # -------------------------------------------------------------------------
     # 4. FMT=01 (8-Move Full-Bus) with IMM_LUT (4 and -1)
     # -------------------------------------------------------------------------
-    IMM(4) -> ALU0.A ; r7 -> ALU1.A ; r7 -> SHIFT0.A ; r6 -> MUL0.A ; r6 -> LSU0.ADDR ; r7 -> LSU1.ADDR ; r6 -> GCU0.A ; r5 -> LSU0.WDATA
-    IMM(-1) -> ALU0.TRIG_ADD ; r7 -> ALU1.A ; r7 -> SHIFT0.A ; r6 -> MUL0.A ; r6 -> LSU0.ADDR ; r7 -> LSU1.ADDR ; r6 -> GCU0.A ; r5 -> LSU0.WDATA
+    IMM(4) -> ALU0.A ; r7 -> ALU1.A ; r6 -> SHIFT0.A ; r6 -> MUL0.A ; r6 -> LSU0.ADDR ; r32 -> LSU1.ADDR ; r6 -> GCU0.A ; r7 -> LSU0.WDATA
+    IMM(-1) -> ALU0.TRIG_ADD ; r7 -> ALU1.A ; r6 -> SHIFT0.A ; r6 -> MUL0.A ; r6 -> LSU0.ADDR ; r32 -> LSU1.ADDR ; r6 -> GCU0.A ; r7 -> LSU0.WDATA
     NOP
     ALU0.RES -> r8                      # r8 = 4 + (-1) = 3
 
@@ -67,14 +69,18 @@ start:
     IMM(0x00000003) -> r11
     r10 -> MUL0.A ; r11 -> MUL0.TRIG_MUL
     NOP
+    NOP
     MUL0.RES -> r12
     r10 -> MUL0.A ; r11 -> MUL0.TRIG_MULH
+    NOP
     NOP
     MUL0.RES -> r13
     r10 -> MUL0.A ; r11 -> MUL0.TRIG_MULHU
     NOP
+    NOP
     MUL0.RES -> r14
     r10 -> MUL0.A ; r11 -> MUL0.TRIG_MULHSU
+    NOP
     NOP
     MUL0.RES -> r15
     IMM(10) -> MUL0.A
@@ -83,11 +89,13 @@ start:
     IMM(4) -> MUL0.A
     IMM(5) -> MUL0.TRIG_MAC
     NOP
+    NOP
     MUL0.RES -> r16                     # 10*3 + 4*5 = 50
     IMM(0x01020304) -> r17
     r17 -> MUL0.A
     IMM(0x02020202) -> r18
     r18 -> MUL0.TRIG_DOT
+    NOP
     NOP
     MUL0.RES -> r17                     # 2+4+6+8 = 20
     IMM(-17) -> MUL0.A
@@ -158,5 +166,18 @@ start:
     LANE=4x8 ; IMM(1) -> SHIFT0.TRIG_SRL
     NOP
     SHIFT0.RES -> r39                   # 0x3F407F00
+
+    # -------------------------------------------------------------------------
+    # 7. v0.5 Native BOOL_RF (B0/NB0/B1) + CMP_GTS/CMP_GTU + Dual RFW0/RFW1
+    # -------------------------------------------------------------------------
+    IMM(-1) -> r27
+    r27 -> ALU0.A ; IMM(5) -> ALU0.TRIG_CMP_GTS
+    r27 -> ALU1.A ; IMM(5) -> ALU1.TRIG_CMP_GTU
+    NOP
+    ALU0.RES -> B0 ; ALU1.RES -> B1     # B0 = 0 (-1 >s 5 false), B1 = 1 (0xFFFFFFFF >u 5 true)
+    B0? IMM(0xAA) -> r1
+    NB0? IMM(0x77) -> r1
+    B1? IMM(0x88) -> r40
+    IMM(0x11) -> r2 ; r27 -> r41        # Parallel RFW0 + RFW1 in 1 bundle
 
     HALT

@@ -118,6 +118,7 @@ def build_adf_xml(cfg: Dict[str, Any]) -> ET.Element:
         ET.SubElement(bus, "width").text = str(xlen)
         g_true = ET.SubElement(bus, "guard")
         ET.SubElement(g_true, "always-true")
+        # Native v0.5 BOOL_RF guards: B0 (simple+inv) and B1 (simple+inv)
         for b_idx in (0, 1):
             for tag in ("simple-expr", "inverted-expr"):
                 g = ET.SubElement(bus, "guard")
@@ -140,13 +141,16 @@ def build_adf_xml(cfg: Dict[str, Any]) -> ET.Element:
             ET.SubElement(el, "bus").text = bn
             ET.SubElement(el, "segment").text = "seg1"
 
-    # Pre-declare RF, BOOL, IMM, FU, and GCU sockets
-    for p in range(cfg["RF_READ_PORTS"]):
+    # Pre-declare RF_A (r0..31), RF_B (r32..63), BOOL, IMM, FU, and GCU sockets
+    for p in range(2):
         add_sock(f"S_RFR{p}", False, bus_names)
-    for p in range(cfg["RF_WRITE_PORTS"]):
-        add_sock(f"S_RFW{p}", True, bus_names)
-    add_sock("S_BOOL_R0", False, bus_names[:4])
-    add_sock("S_BOOL_W0", True, bus_names[:4])
+    add_sock("S_RFW0", True, bus_names)
+    for p in range(2, min(4, cfg["RF_READ_PORTS"])):
+        add_sock(f"S_RFR{p}", False, bus_names)
+    if cfg["RF_WRITE_PORTS"] >= 2:
+        add_sock("S_RFW1", True, bus_names)
+    add_sock("S_BOOL_R0", False, ["BUS3", "BUS7"])
+    add_sock("S_BOOL_W0", True, ["BUS0", "BUS1", "BUS2", "BUS6"])
     add_sock("S_IMM_OUT", False, bus_names)
     for i in range(cfg["N_ALU_SWAR"]):
         add_sock(f"S_ALU{i}_in1", True, bus_names)
@@ -201,10 +205,10 @@ def build_adf_xml(cfg: Dict[str, Any]) -> ET.Element:
         else:
             ET.SubElement(fu, "address-space")
 
-    # ALU_SWAR units (2-cycle registered latency; reserve ALU1 when N_ALU_SWAR>1 for BOOL_RF guard Z-flag materialization)
+    # ALU_SWAR units (2-cycle registered latency; BOTH ALU0 and ALU1 unlocked in v0.5!)
     alu_ops_2in = ["add", "sub", "and", "ior", "xor", "eq", "gt", "gtu",
                    "swar_add8_sat", "swar_add16_sat", "swar_cmp_eq8"]
-    n_adf_alu = 1 if cfg["N_ALU_SWAR"] >= 1 else 0
+    n_adf_alu = cfg["N_ALU_SWAR"]
     for i in range(n_adf_alu):
         add_fu(
             f"ALU{i}", None,
@@ -228,10 +232,10 @@ def build_adf_xml(cfg: Dict[str, Any]) -> ET.Element:
             ops,
         )
 
-    # MUL_DIV units (2-cycle mul/mac/dot8, XLEN+2 cycle iterative div/mod)
+    # MUL_DIV units (3-cycle pipelined mul/mac/dot8 in v0.5, XLEN+2 cycle iterative div/mod)
     if cfg["N_MUL_DIV"] > 0:
         div_lat = cfg["XLEN"] + 2
-        mul_ops = [("mul", 2), ("mac", 2), ("dot8", 2)]
+        mul_ops = [("mul", 3), ("mac", 3), ("dot8", 3)]
         if cfg["FU_DIV_EN"]:
             mul_ops += [("div", div_lat), ("divu", div_lat), ("mod", div_lat), ("modu", div_lat)]
         add_fu(
@@ -256,21 +260,36 @@ def build_adf_xml(cfg: Dict[str, Any]) -> ET.Element:
             ops,
         )
 
-    # 4. Register Files (RF_SHARED + 1-bit BOOL_RF)
-    # Reserve r44..r63 for tpef_to_mahoraga.py (r62/r63=BOOL_RF, r58=RA, r59=ALU0.A, r44..r57=spill/FU-save)
-    rf_alloc_regs = cfg["RF_NUM_REGS"] - 20 if cfg["RF_NUM_REGS"] >= 32 else cfg["RF_NUM_REGS"]
-    rf = ET.SubElement(root, "register-file", name="RF_SHARED")
-    ET.SubElement(rf, "type").text = "normal"
-    ET.SubElement(rf, "size").text = str(rf_alloc_regs)
-    ET.SubElement(rf, "width").text = str(xlen)
-    ET.SubElement(rf, "max-reads").text = str(cfg["RF_READ_PORTS"])
-    ET.SubElement(rf, "max-writes").text = str(cfg["RF_WRITE_PORTS"])
-    for p in range(cfg["RF_READ_PORTS"]):
-        port = ET.SubElement(rf, "port", name=f"r{p}")
+    # 4. Split Dual-Bank Register Files (RF_A r0..31 + RF_B r32..63 + 1-bit BOOL_RF)
+    # Reserve r28..r31 in RF_A (4 spill regs) and r52..r63 in RF_B (r58=RA, r52..55=WAR, r56..57/59..63=save_pool)
+    bank_size = cfg["RF_NUM_REGS"] // 2
+    rf_a_alloc = max(bank_size - 4, 16)
+    rf_b_alloc = max(bank_size - 12, 16)
+
+    rf_a = ET.SubElement(root, "register-file", name="RF_A")
+    ET.SubElement(rf_a, "type").text = "normal"
+    ET.SubElement(rf_a, "size").text = str(rf_a_alloc)
+    ET.SubElement(rf_a, "width").text = str(xlen)
+    ET.SubElement(rf_a, "max-reads").text = "2"
+    ET.SubElement(rf_a, "max-writes").text = "1"
+    for p in range(2):
+        port = ET.SubElement(rf_a, "port", name=f"r{p}")
         ET.SubElement(port, "connects-to").text = f"S_RFR{p}"
-    for p in range(cfg["RF_WRITE_PORTS"]):
-        port = ET.SubElement(rf, "port", name=f"w{p}")
-        ET.SubElement(port, "connects-to").text = f"S_RFW{p}"
+    port = ET.SubElement(rf_a, "port", name="w0")
+    ET.SubElement(port, "connects-to").text = "S_RFW0"
+
+    if cfg["RF_WRITE_PORTS"] >= 2 and cfg["RF_READ_PORTS"] >= 4:
+        rf_b = ET.SubElement(root, "register-file", name="RF_B")
+        ET.SubElement(rf_b, "type").text = "normal"
+        ET.SubElement(rf_b, "size").text = str(rf_b_alloc)
+        ET.SubElement(rf_b, "width").text = str(xlen)
+        ET.SubElement(rf_b, "max-reads").text = "2"
+        ET.SubElement(rf_b, "max-writes").text = "1"
+        for p in range(2):
+            port = ET.SubElement(rf_b, "port", name=f"r{p}")
+            ET.SubElement(port, "connects-to").text = f"S_RFR{p + 2}"
+        port = ET.SubElement(rf_b, "port", name="w0")
+        ET.SubElement(port, "connects-to").text = "S_RFW1"
 
     brf = ET.SubElement(root, "register-file", name="BOOL_RF")
     ET.SubElement(brf, "type").text = "normal"

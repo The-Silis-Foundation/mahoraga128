@@ -37,6 +37,7 @@ loop_k:
     r2 -> ALU0.A ; r5 -> ALU0.TRIG_ADD
     r5 -> MUL0.A
     IMM(3) -> MUL0.TRIG_MUL
+    NOP
     ALU0.RES -> ALU0.A ; IMM(7) -> ALU0.TRIG_AND
     MUL0.RES -> ALU1.A ; r3 -> ALU1.TRIG_ADD
     ALU0.RES -> SHIFT0.A ; IMM(2) -> SHIFT0.TRIG_SLL
@@ -87,9 +88,11 @@ loop_k:
     r14 -> MUL0.A
     r15 -> MUL0.TRIG_MULHU
     NOP
+    NOP
     MUL0.RES -> r16                     # prod_hi = prod >> 32
     r14 -> MUL0.A
     r15 -> MUL0.TRIG_MUL
+    NOP
     NOP
     MUL0.RES -> r17                     # prod_lo = prod & 0xFFFFFFFF
 
@@ -374,6 +377,7 @@ add_done:
     NOP
     ALU0.RES -> MUL0.A
     r30 -> MUL0.TRIG_MUL
+    NOP
     NOP
     MUL0.RES -> SHIFT0.A
     IMM(13) -> SHIFT0.TRIG_SRL

@@ -89,6 +89,10 @@ def eval_alu_lane(w: int, a: int, b: int, m: int, opc: str) -> Tuple[int, int, i
         res = mask if sa < sb else 0
     elif opc == "SELECT_MASK":
         res = (ua & um) | (ub & (~um & mask))
+    elif opc == "CMP_GTU":
+        res = mask if ua > ub else 0
+    elif opc == "CMP_GTS":
+        res = mask if sa > sb else 0
 
     nz = 1 if res != 0 else 0
     return res, carry, nz
@@ -119,11 +123,11 @@ class MahoragaGoldenSim:
         self.err_sticky = 0
         self.rf_sink_en = 0
         self.rf_sink_idx = 0
-        self.flags = {"z": 0, "c": 0, "any": 0, "all": 0, "ev": 0}
+        self.flags = {"z": 0, "c": 0, "any": 0, "all": 0, "ev": 0, "b0": 0, "b1": 0}
 
-        # Shared RF (64 x 32)
+        # Shared RF (64 x 32: RF_A r0..31 + RF_B r32..63)
         self.rf = [0] * 64
-        self.rf_ind_vec = 0  # 25-bit packed: [4:0]=RFW0, [9:5]=RFR0..[24:20]=RFR3
+        self.rf_ind_vec = 0  # 15-bit packed for RF_A: [4:0]=RFW0, [9:5]=RFR0, [14:10]=RFR1
 
         # 2x ALU_SWAR
         self.alu = [
@@ -136,8 +140,9 @@ class MahoragaGoldenSim:
         self.shf = {"a": 0, "b": 0, "c": 0, "opc": "SLL", "lane": 0, "trig": 0, "res": 0,
                     "pext_pend": 0, "pext_res": 0}
 
-        # 1x MUL_DIV
+        # 1x MUL_DIV (2-stage pipelined MUL/MAC/DOT + iterative DIV/REM)
         self.mul = {"a": 0, "b": 0, "opc": "MUL", "trig": 0, "acc": 0, "res": 0,
+                    "s1_val": 0, "s1_opc": "MUL", "s1_prod": 0, "s1_dot": 0,
                     "div_cnt": 0, "div_res": 0}
 
         # 2x LSU
@@ -160,15 +165,15 @@ class MahoragaGoldenSim:
         if g == 2:
             return self.flags["z"] == 0
         if g == 3:
-            return self.flags["c"] == 1
+            return self.flags["b0"] == 1
         if g == 4:
-            return self.flags["c"] == 0
+            return self.flags["b0"] == 0
         if g == 5:
             return self.flags["any"] == 1
         if g == 6:
-            return self.flags["all"] == 1
+            return self.flags["b1"] == 0
         if g == 7:
-            return self.flags["ev"] == 1
+            return self.flags["b1"] == 1
         return False
 
     def decode_bundle(self, inst: int):
@@ -177,12 +182,19 @@ class MahoragaGoldenSim:
         repeat = (inst >> 120) & 0xF
         halt = (inst >> 119) & 0x1
 
-        rfr = []
-        for p in range(4):
-            field = (inst >> (112 - p * 7)) & 0x7F
-            rfr.append(((field >> 6) & 1, field & 0x3F))
-        wfield = (inst >> 84) & 0x7F
-        rfw = ((wfield >> 6) & 1, wfield & 0x3F)
+        f_r0 = (inst >> 111) & 0x3F
+        f_r1 = (inst >> 105) & 0x3F
+        f_r2 = (inst >> 100) & 0x1F
+        f_r3 = (inst >> 95) & 0x1F
+        f_w0 = (inst >> 89) & 0x3F
+        f_w1 = (inst >> 84) & 0x1F
+        rfr = [
+            ((f_r0 >> 5) & 1, f_r0 & 0x1F),
+            ((f_r1 >> 5) & 1, f_r1 & 0x1F),
+            (0, 32 + f_r2),
+            (0, 32 + f_r3),
+        ]
+        rfw = (((f_w0 >> 5) & 1, f_w0 & 0x1F), (0, 32 + f_w1))
 
         slots: Dict[int, Tuple[int, str, str]] = {}
         imm = 0
@@ -252,11 +264,14 @@ class MahoragaGoldenSim:
         bundle_val = 1 if (self.if_valid and not self.gcu_redirect and not self.halted) else 0
         fmt, lane, repeat, halt, rfr, rfw, slots, imm = self.decode_bundle(active_inst)
 
-        # Combinational RF reads (packed 5-bit-per-port offsets + CSR_RF_SINK)
+        # Combinational RF reads (RF_A r0..31 with packed 15-bit ind_vec, RF_B r32..63 direct)
         rfr_vals = []
         for p, (ind, idx) in enumerate(rfr):
-            port_off = (self.rf_ind_vec >> ((p + 1) * 5)) & 0x1F
-            eff = (idx + port_off) & 0x3F if ind else idx
+            if p < 2:
+                port_off = (self.rf_ind_vec >> ((p + 1) * 5)) & 0x1F
+                eff = ((idx + port_off) & 0x1F) if ind else (idx & 0x1F)
+            else:
+                eff = 32 + (idx & 0x1F)
             if self.rf_sink_en and eff == self.rf_sink_idx:
                 rfr_vals.append(0)
             else:
@@ -266,9 +281,15 @@ class MahoragaGoldenSim:
         bus_active = 0
         rfw_we = 0
         rfw_data = 0
+        rfw1_we = 0
+        rfw1_data = 0
+        rfw0_in, rfw1_in = rfw
         rfw_off = self.rf_ind_vec & 0x1F
-        rfw_eff = (rfw[1] + rfw_off) & 0x3F if rfw[0] else rfw[1]
+        rfw_eff = ((rfw0_in[1] + rfw_off) & 0x1F) if rfw0_in[0] else (rfw0_in[1] & 0x1F)
+        rfw1_eff = 32 + (rfw1_in[1] & 0x1F)
         rf_ind_we, rf_ind_wdata = 0, 0
+        b0_we, b0_data = 0, 0
+        b1_we, b1_data = 0, 0
 
         alu_a_we = [0, 0]
         alu_a_d = [0, 0]
@@ -303,6 +324,7 @@ class MahoragaGoldenSim:
             "SHIFT0.RES": self.shf["res"], "MUL0.RES": self.mul["res"],
             "LSU0.RDATA": self.lsu[0]["rdata"], "LSU1.RDATA": self.lsu[1]["rdata"],
             "GCU0.PC": self.pc_exec, "GCU0.CSR": self.gcu_csr,
+            "B0": self.flags["b0"], "B1": self.flags["b1"],
         }
 
         for b, (g, s_name, d_name) in slots.items():
@@ -311,6 +333,12 @@ class MahoragaGoldenSim:
                 val = src_vals[s_name]
                 if d_name == "RFW0":
                     rfw_we, rfw_data = 1, val
+                elif d_name == "RFW1":
+                    rfw1_we, rfw1_data = 1, val
+                elif d_name == "B0":
+                    b0_we, b0_data = 1, val & 1
+                elif d_name == "B1":
+                    b1_we, b1_data = 1, val & 1
                 elif d_name == "RF_IND":
                     rf_ind_we, rf_ind_wdata = 1, val
                 elif d_name == "ALU0.A":
@@ -396,12 +424,15 @@ class MahoragaGoldenSim:
                     w = (w & ~(0xFF << (b * 8))) | (req0[4] & (0xFF << (b * 8)))
             self.dmem[idx0] = u32(w)
 
-        # RF sync write (with packed 25-bit ind_vec & CSR_RF_SINK drop)
+        # RF sync write (with packed 15-bit ind_vec for RF_A & CSR_RF_SINK drop)
         if rf_ind_we:
-            self.rf_ind_vec = rf_ind_wdata & 0x1FFFFFF
+            self.rf_ind_vec = rf_ind_wdata & 0x7FFF
         if rfw_we:
             if not (self.rf_sink_en and rfw_eff == self.rf_sink_idx):
                 self.rf[rfw_eff] = rfw_data
+        if rfw1_we:
+            if not (self.rf_sink_en and rfw1_eff == self.rf_sink_idx):
+                self.rf[rfw1_eff] = rfw1_data
 
         # ALU_SWAR (snapshot pre-edge fwe for GCU concurrency)
         alu_fwe_pre = [(a["fwe"], a["fz"], a["fc"], a["fany"], a["fall"]) for a in self.alu]
@@ -520,7 +551,7 @@ class MahoragaGoldenSim:
         if shf_t_we:
             s["b"], s["opc"], s["lane"] = shf_t_b, shf_t_op, lane
 
-        # MUL_DIV (iterative XLEN-cycle divider for non-edge DIV/REM)
+        # MUL_DIV (Stage 2 + iterative XLEN-cycle divider + Stage 1)
         m = self.mul
         if m["div_cnt"] > 0:
             if m["div_cnt"] == 1:
@@ -529,23 +560,39 @@ class MahoragaGoldenSim:
             else:
                 m["div_cnt"] -= 1
 
+        if m["s1_val"]:
+            s1_opc = m["s1_opc"]
+            if s1_opc == "MUL":
+                m["res"] = u32(m["s1_prod"])
+            elif s1_opc in ("MULH", "MULHU", "MULHSU"):
+                m["res"] = u32(m["s1_prod"] >> 32)
+            elif s1_opc == "MAC":
+                m["acc"] = u32(s32(m["acc"]) + s32(u32(m["s1_prod"])))
+                m["res"] = m["acc"]
+            elif s1_opc == "DOT":
+                m["res"] = u32(m["s1_dot"])
+            m["s1_val"] = 0
+
         if m["trig"]:
             oa, ob, opc = m["a"], m["b"], m["opc"]
             sa, sb = s32(oa), s32(ob)
-            if opc == "MUL":
-                m["res"] = u32(sa * sb)
-            elif opc == "MULH":
-                m["res"] = u32((sa * sb) >> 32)
+            if opc in ("MUL", "MULH", "MAC"):
+                m["s1_prod"] = sa * sb
+                m["s1_opc"] = opc
+                m["s1_val"] = 1
             elif opc == "MULHU":
-                m["res"] = u32((oa * ob) >> 32)
+                m["s1_prod"] = oa * ob
+                m["s1_opc"] = opc
+                m["s1_val"] = 1
             elif opc == "MULHSU":
-                m["res"] = u32((sa * ob) >> 32)
-            elif opc == "MAC":
-                m["acc"] = u32(s32(m["acc"]) + sa * sb)
-                m["res"] = m["acc"]
+                m["s1_prod"] = sa * ob
+                m["s1_opc"] = opc
+                m["s1_val"] = 1
             elif opc == "DOT":
                 d = sum(sext((oa >> (k * 8)) & 0xFF, 8) * sext((ob >> (k * 8)) & 0xFF, 8) for k in range(4))
-                m["res"] = u32(d)
+                m["s1_dot"] = u32(d)
+                m["s1_opc"] = opc
+                m["s1_val"] = 1
             elif opc == "DIV":
                 if sb == 0:
                     m["res"] = 0xFFFFFFFF
@@ -629,6 +676,10 @@ class MahoragaGoldenSim:
                 self.flags["c"] = fc
                 self.flags["any"] = fany
                 self.flags["all"] = fall
+        if b0_we:
+            self.flags["b0"] = b0_data
+        if b1_we:
+            self.flags["b1"] = b1_data
         if gcu_a_we:
             self.gcu_a = gcu_a_d
 
@@ -647,13 +698,14 @@ class MahoragaGoldenSim:
                 trig_br = True
                 redir_target = u32(self.tbl_base + (gcu_t_b << self.tbl_stride))
             elif gcu_t_op == "CSR_RD":
-                addr = gcu_t_b & 0xFF
+                addr = gcu_t_b & 0x1F
                 if addr == 0x00:
                     self.gcu_csr = self.wcoll_sticky | (self.halted << 1) | (self.err_sticky << 2)
                 elif addr == 0x01:
                     self.gcu_csr = (self.flags["z"] | (self.flags["c"] << 1) |
                                     (self.flags["any"] << 2) | (self.flags["all"] << 3) |
-                                    (self.flags["ev"] << 4))
+                                    (self.flags["ev"] << 4) | (self.flags["b0"] << 5) |
+                                    (self.flags["b1"] << 6))
                 elif addr == 0x02:
                     self.gcu_csr = self.link_reg
                 elif addr == 0x03:

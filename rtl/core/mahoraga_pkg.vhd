@@ -16,11 +16,11 @@ package mahoraga_pkg is
   constant NUM_BUSES      : natural := 8;
   constant INST_WIDTH     : natural := 128;
 
-  -- Shared Register File Parameters
+  -- Shared Register File Parameters (Split Dual-Bank: RF_A r0..31 2R/1W + RF_B r32..63 2R/1W)
   constant RF_NUM_REGS    : natural := 64;
   constant RF_ADDR_W      : natural := 6;
   constant RF_READ_PORTS  : natural := 4;
-  constant RF_WRITE_PORTS : natural := 1;
+  constant RF_WRITE_PORTS : natural := 2;
   constant RF_INDIRECT_EN : boolean := true;
   constant RF_SINK_IDX    : integer := -1; -- -1 = disabled; 0 or 32 = suppress writes to that reg
 
@@ -120,11 +120,17 @@ package mahoraga_pkg is
   constant GRD_ALWAYS : guard_t := "000";
   constant GRD_Z      : guard_t := "001";
   constant GRD_NZ     : guard_t := "010";
-  constant GRD_C      : guard_t := "011";
-  constant GRD_NC     : guard_t := "100";
+  constant GRD_B0     : guard_t := "011";
+  constant GRD_NB0    : guard_t := "100";
   constant GRD_ANY    : guard_t := "101";
-  constant GRD_ALL    : guard_t := "110";
-  constant GRD_EVENT  : guard_t := "111";
+  constant GRD_NB1    : guard_t := "110";
+  constant GRD_B1     : guard_t := "111";
+
+  -- Legacy aliases for C/NC/ALL if referenced in older packages
+  constant GRD_C      : guard_t := GRD_B0;
+  constant GRD_NC     : guard_t := GRD_NB0;
+  constant GRD_ALL    : guard_t := GRD_NB1;
+  constant GRD_EVENT  : guard_t := GRD_B1;
 
   type flags_t is record
     z     : std_logic;
@@ -132,9 +138,13 @@ package mahoraga_pkg is
     any_f : std_logic;
     all_f : std_logic;
     event : std_logic;
+    b0    : std_logic;
+    b1    : std_logic;
   end record;
 
-  constant FLAGS_ZERO : flags_t := (z => '0', c => '0', any_f => '0', all_f => '0', event => '0');
+  constant FLAGS_ZERO : flags_t := (
+    z => '0', c => '0', any_f => '0', all_f => '0', event => '0', b0 => '0', b1 => '0'
+  );
 
   -- ---------------------------------------------------------------------------
   -- Functional Unit Operation Encodings
@@ -154,6 +164,8 @@ package mahoraga_pkg is
   constant ALU_OP_CMP_LTU     : std_logic_vector(3 downto 0) := "1011";
   constant ALU_OP_CMP_LTS     : std_logic_vector(3 downto 0) := "1100";
   constant ALU_OP_SELECT_MASK : std_logic_vector(3 downto 0) := "1101";
+  constant ALU_OP_CMP_GTU     : std_logic_vector(3 downto 0) := "1110";
+  constant ALU_OP_CMP_GTS     : std_logic_vector(3 downto 0) := "1111";
 
   -- SHIFT_PERM (4-bit op)
   constant SHF_OP_SLL         : std_logic_vector(3 downto 0) := "0000";
@@ -213,11 +225,13 @@ package mahoraga_pkg is
     SRC_ALU0_RES, SRC_ALU1_RES,
     SRC_SHIFT0_RES, SRC_MUL0_RES,
     SRC_LSU0_RDATA, SRC_LSU1_RDATA,
-    SRC_GCU0_PC, SRC_GCU0_CSR
+    SRC_GCU0_PC, SRC_GCU0_CSR,
+    SRC_B0, SRC_B1
   );
 
   type dst_socket_t is (
-    DST_NONE, DST_RFW0, DST_RF_IND,
+    DST_NONE, DST_RFW0, DST_RFW1, DST_RF_IND,
+    DST_B0, DST_B1,
     DST_ALU0_A, DST_ALU0_M, DST_ALU0_TRIG,
     DST_ALU1_A, DST_ALU1_M, DST_ALU1_TRIG,
     DST_SHIFT0_A, DST_SHIFT0_C, DST_SHIFT0_TRIG,
@@ -230,14 +244,14 @@ package mahoraga_pkg is
   -- Table-driven per-bus source socket map (8 entries per bus)
   type bus_src_map_t is array (0 to NUM_BUSES-1, 0 to 7) of src_socket_t;
   constant BUS_SRC_MAP : bus_src_map_t := (
-    0 => (SRC_NONE, SRC_IMM, SRC_RFR0, SRC_RFR1, SRC_ALU0_RES,   SRC_ALU1_RES,   SRC_LSU0_RDATA, SRC_GCU0_CSR),
+    0 => (SRC_NONE, SRC_IMM, SRC_RFR0, SRC_RFR2, SRC_ALU0_RES,   SRC_ALU1_RES,   SRC_LSU0_RDATA, SRC_GCU0_CSR),
     1 => (SRC_NONE, SRC_IMM, SRC_RFR1, SRC_RFR2, SRC_ALU0_RES,   SRC_SHIFT0_RES, SRC_LSU1_RDATA, SRC_GCU0_PC),
-    2 => (SRC_NONE, SRC_IMM, SRC_RFR2, SRC_RFR3, SRC_ALU1_RES,   SRC_SHIFT0_RES, SRC_MUL0_RES,   SRC_LSU0_RDATA),
-    3 => (SRC_NONE, SRC_IMM, SRC_RFR0, SRC_RFR3, SRC_ALU0_RES,   SRC_MUL0_RES,   SRC_LSU1_RDATA, SRC_GCU0_CSR),
-    4 => (SRC_NONE, SRC_IMM, SRC_RFR0, SRC_RFR1, SRC_ALU0_RES,   SRC_ALU1_RES,   SRC_SHIFT0_RES, SRC_LSU0_RDATA),
-    5 => (SRC_NONE, SRC_IMM, SRC_RFR2, SRC_RFR3, SRC_ALU0_RES,   SRC_ALU1_RES,   SRC_MUL0_RES,   SRC_LSU1_RDATA),
+    2 => (SRC_NONE, SRC_IMM, SRC_RFR0, SRC_RFR2, SRC_ALU1_RES,   SRC_SHIFT0_RES, SRC_MUL0_RES,   SRC_LSU0_RDATA),
+    3 => (SRC_NONE, SRC_IMM, SRC_RFR0, SRC_RFR3, SRC_ALU0_RES,   SRC_MUL0_RES,   SRC_LSU1_RDATA, SRC_B0),
+    4 => (SRC_NONE, SRC_IMM, SRC_RFR0, SRC_RFR2, SRC_ALU0_RES,   SRC_ALU1_RES,   SRC_SHIFT0_RES, SRC_LSU0_RDATA),
+    5 => (SRC_NONE, SRC_IMM, SRC_RFR0, SRC_RFR3, SRC_ALU0_RES,   SRC_ALU1_RES,   SRC_MUL0_RES,   SRC_LSU1_RDATA),
     6 => (SRC_NONE, SRC_IMM, SRC_RFR0, SRC_RFR2, SRC_ALU0_RES,   SRC_SHIFT0_RES, SRC_LSU0_RDATA, SRC_GCU0_PC),
-    7 => (SRC_NONE, SRC_IMM, SRC_RFR1, SRC_RFR3, SRC_ALU1_RES,   SRC_MUL0_RES,   SRC_LSU1_RDATA, SRC_GCU0_CSR)
+    7 => (SRC_NONE, SRC_IMM, SRC_RFR1, SRC_RFR3, SRC_ALU1_RES,   SRC_MUL0_RES,   SRC_LSU1_RDATA, SRC_B1)
   );
 
   -- Helper: evaluate 3-bit guard against current flags
@@ -254,11 +268,11 @@ package body mahoraga_pkg is
       when GRD_ALWAYS => return true;
       when GRD_Z      => return (f.z = '1');
       when GRD_NZ     => return (f.z = '0');
-      when GRD_C      => return (f.c = '1');
-      when GRD_NC     => return (f.c = '0');
+      when GRD_B0     => return (f.b0 = '1');
+      when GRD_NB0    => return (f.b0 = '0');
       when GRD_ANY    => return (f.any_f = '1');
-      when GRD_ALL    => return (f.all_f = '1');
-      when GRD_EVENT  => return (f.event = '1');
+      when GRD_NB1    => return (f.b1 = '0');
+      when GRD_B1     => return (f.b1 = '1');
       when others     => return false;
     end case;
   end function eval_guard;
@@ -269,7 +283,7 @@ package body mahoraga_pkg is
       when 0 =>
         case s is
           when "000" => return SRC_NONE;      when "001" => return SRC_IMM;
-          when "010" => return SRC_RFR0;      when "011" => return SRC_RFR1;
+          when "010" => return SRC_RFR0;      when "011" => return SRC_RFR2;
           when "100" => return SRC_ALU0_RES;  when "101" => return SRC_ALU1_RES;
           when "110" => return SRC_LSU0_RDATA;when others => return SRC_GCU0_CSR;
         end case;
@@ -283,7 +297,7 @@ package body mahoraga_pkg is
       when 2 =>
         case s is
           when "000" => return SRC_NONE;      when "001" => return SRC_IMM;
-          when "010" => return SRC_RFR2;      when "011" => return SRC_RFR3;
+          when "010" => return SRC_RFR0;      when "011" => return SRC_RFR2;
           when "100" => return SRC_ALU1_RES;  when "101" => return SRC_SHIFT0_RES;
           when "110" => return SRC_MUL0_RES;  when others => return SRC_LSU0_RDATA;
         end case;
@@ -292,19 +306,19 @@ package body mahoraga_pkg is
           when "000" => return SRC_NONE;      when "001" => return SRC_IMM;
           when "010" => return SRC_RFR0;      when "011" => return SRC_RFR3;
           when "100" => return SRC_ALU0_RES;  when "101" => return SRC_MUL0_RES;
-          when "110" => return SRC_LSU1_RDATA;when others => return SRC_GCU0_CSR;
+          when "110" => return SRC_LSU1_RDATA;when others => return SRC_B0;
         end case;
       when 4 =>
         case s is
           when "000" => return SRC_NONE;      when "001" => return SRC_IMM;
-          when "010" => return SRC_RFR0;      when "011" => return SRC_RFR1;
+          when "010" => return SRC_RFR0;      when "011" => return SRC_RFR2;
           when "100" => return SRC_ALU0_RES;  when "101" => return SRC_ALU1_RES;
           when "110" => return SRC_SHIFT0_RES;when others => return SRC_LSU0_RDATA;
         end case;
       when 5 =>
         case s is
           when "000" => return SRC_NONE;      when "001" => return SRC_IMM;
-          when "010" => return SRC_RFR2;      when "011" => return SRC_RFR3;
+          when "010" => return SRC_RFR0;      when "011" => return SRC_RFR3;
           when "100" => return SRC_ALU0_RES;  when "101" => return SRC_ALU1_RES;
           when "110" => return SRC_MUL0_RES;  when others => return SRC_LSU1_RDATA;
         end case;
@@ -320,7 +334,7 @@ package body mahoraga_pkg is
           when "000" => return SRC_NONE;      when "001" => return SRC_IMM;
           when "010" => return SRC_RFR1;      when "011" => return SRC_RFR3;
           when "100" => return SRC_ALU1_RES;  when "101" => return SRC_MUL0_RES;
-          when "110" => return SRC_LSU1_RDATA;when others => return SRC_GCU0_CSR;
+          when "110" => return SRC_LSU1_RDATA;when others => return SRC_B1;
         end case;
     end case;
   end function decode_src_sock;

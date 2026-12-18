@@ -17,10 +17,12 @@ loop:
     r2 -> MUL0.A
     r21 -> MUL0.TRIG_MUL
     NOP
+    NOP
     MUL0.RES -> ALU0.A
     r20 -> ALU0.TRIG_ADD
     r2 -> MUL0.A
     r23 -> MUL0.TRIG_MUL
+    NOP
     ALU0.RES -> r3                      # p0
     MUL0.RES -> ALU1.A
     r22 -> ALU1.TRIG_XOR
@@ -40,6 +42,7 @@ loop:
     NOP
     ALU0.RES -> MUL0.A
     r24 -> MUL0.TRIG_MUL
+    NOP
     NOP
     MUL0.RES -> SHIFT0.A
     IMM(13) -> SHIFT0.TRIG_SRL

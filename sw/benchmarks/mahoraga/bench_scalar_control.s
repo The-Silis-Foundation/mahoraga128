@@ -58,6 +58,7 @@ done_branch:
     ALU0.RES -> MUL0.A
     r20 -> MUL0.TRIG_MUL
     NOP
+    NOP
     MUL0.RES -> SHIFT0.A
     IMM(13) -> SHIFT0.TRIG_SRL
     MUL0.RES -> r8

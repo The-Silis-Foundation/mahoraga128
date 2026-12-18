@@ -39,8 +39,8 @@ OP_MAP: Dict[str, Tuple[str, str]] = {
     "OR": ("OR", "1X32"),
     "XOR": ("XOR", "1X32"),
     "EQ": ("CMP_EQ", "1X32"),
-    "GT": ("CMP_LTS", "1X32"),
-    "GTU": ("CMP_LTU", "1X32"),
+    "GT": ("CMP_GTS", "1X32"),
+    "GTU": ("CMP_GTU", "1X32"),
     "LT": ("CMP_LTS", "1X32"),
     "LTU": ("CMP_LTU", "1X32"),
     "SWAR_ADD8_SAT": ("ADD_SAT", "4X8"),
@@ -265,16 +265,22 @@ def map_src_dst(
     lane: Optional[str] = None
     target_ref: Optional[str] = None
 
-    # Map destination
+    # Map destination (RF_A -> r0..31, RF_B -> r32..63, BOOL_RF.0/1 -> B0/B1)
+    m_rfa_d = re.match(r"^RF_A\.(\d+)$", dst, re.IGNORECASE)
+    m_rfb_d = re.match(r"^RF_B\.(\d+)$", dst, re.IGNORECASE)
     m_rf_d = re.match(r"^RF_SHARED\.(\d+)$", dst, re.IGNORECASE)
     m_brf_d = re.match(r"^BOOL_RF\.(\d+)$", dst, re.IGNORECASE)
     m_gcu_d = re.match(r"^GCU\.pc\.(\w+)$", dst, re.IGNORECASE)
     m_fu_d = re.match(r"^([A-Za-z]+\d+)\.([A-Za-z0-9_]+)(?:\.([A-Za-z0-9_]+))?$", dst)
 
-    if m_rf_d:
+    if m_rfa_d:
+        mhg_dst = f"r{int(m_rfa_d.group(1))}"
+    elif m_rfb_d:
+        mhg_dst = f"r{32 + int(m_rfb_d.group(1))}"
+    elif m_rf_d:
         mhg_dst = f"r{int(m_rf_d.group(1))}"
     elif m_brf_d:
-        mhg_dst = f"r{62 + (int(m_brf_d.group(1)) & 1)}"
+        mhg_dst = f"B{int(m_brf_d.group(1)) & 1}"
     elif dst.upper() == "GCU.RA":
         mhg_dst = "r58"
     elif m_gcu_d:
@@ -300,6 +306,8 @@ def map_src_dst(
         mhg_dst = dst
 
     # Map source
+    m_rfa_s = re.match(r"^RF_A\.(\d+)$", src, re.IGNORECASE)
+    m_rfb_s = re.match(r"^RF_B\.(\d+)$", src, re.IGNORECASE)
     m_rf_s = re.match(r"^RF_SHARED\.(\d+)$", src, re.IGNORECASE)
     m_brf_s = re.match(r"^BOOL_RF\.(\d+)$", src, re.IGNORECASE)
     m_fu_s = re.match(r"^([A-Za-z]+\d+)\.([A-Za-z0-9_]+)$", src)
@@ -312,10 +320,14 @@ def map_src_dst(
     elif src in label_to_idx:
         target_ref = src
         mhg_src = f"IMM({src})"
+    elif m_rfa_s:
+        mhg_src = f"r{int(m_rfa_s.group(1))}"
+    elif m_rfb_s:
+        mhg_src = f"r{32 + int(m_rfb_s.group(1))}"
     elif m_rf_s:
         mhg_src = f"r{int(m_rf_s.group(1))}"
     elif m_brf_s:
-        mhg_src = f"r{62 + (int(m_brf_s.group(1)) & 1)}"
+        mhg_src = f"B{int(m_brf_s.group(1)) & 1}"
     elif src.upper() == "GCU.RA":
         mhg_src = "GCU0.CSR"
     elif m_fu_s:
@@ -328,20 +340,34 @@ def map_src_dst(
 
 
 def can_pack_bundle(moves: List[Tuple[str, str, str]]) -> bool:
-    """Return True if all (guard, mhg_src, mhg_dst) moves fit into ONE Mahoraga bundle."""
-    # Check distinct immediates
+    """Return True if all (guard, mhg_src, mhg_dst) moves fit into ONE Mahoraga v0.5 bundle."""
     imms: Set[str] = set()
-    r_regs: List[str] = []
-    w_regs: int = 0
+    r_a: List[str] = []
+    r_b: List[str] = []
+    w_a: Optional[str] = None
+    w_b: Optional[str] = None
     for _g, s, d in moves:
         if s.startswith("IMM("):
             imms.add(s)
-        elif re.match(r"^r\d+$", s, re.IGNORECASE):
-            if s not in r_regs:
-                r_regs.append(s)
-        if re.match(r"^r\d+$", d, re.IGNORECASE):
-            w_regs += 1
-    if len(imms) > 1 or len(r_regs) > 4 or w_regs > 1:
+        elif re.match(r"^r(\d+)$", s, re.IGNORECASE):
+            idx = int(s[1:])
+            if idx < 32:
+                if s not in r_a:
+                    r_a.append(s)
+            else:
+                if s not in r_b:
+                    r_b.append(s)
+        if re.match(r"^r(\d+)$", d, re.IGNORECASE):
+            idx = int(d[1:])
+            if idx < 32:
+                if w_a is not None and w_a != d:
+                    return False
+                w_a = d
+            else:
+                if w_b is not None and w_b != d:
+                    return False
+                w_b = d
+    if len(imms) > 1 or len(r_a) > 2 or len(r_b) > 2:
         return False
 
     def norm_src(s: str) -> str:
@@ -351,7 +377,7 @@ def can_pack_bundle(moves: List[Tuple[str, str, str]]) -> bool:
 
     def norm_dst(d: str) -> str:
         if re.match(r"^r\d+$", d, re.IGNORECASE):
-            return "RFW0"
+            return "RFW0" if int(d[1:]) < 32 else "RFW1"
         return d
 
     # Determine allowed FMTs based on immediate value
@@ -390,7 +416,8 @@ def can_pack_bundle(moves: List[Tuple[str, str, str]]) -> bool:
                     if ns in reg_to_rfr:
                         cand_rfrs = [reg_to_rfr[ns]]
                     else:
-                        cand_rfrs = [p for p in ("RFR0", "RFR1", "RFR2", "RFR3") if p not in used_rfrs]
+                        bank_ports = ("RFR0", "RFR1") if int(ns[1:]) < 32 else ("RFR2", "RFR3")
+                        cand_rfrs = [p for p in bank_ports if p not in used_rfrs]
                     for rfr in cand_rfrs:
                         if rfr in masm.BUS_SRC_MAP[b]:
                             added = ns not in reg_to_rfr
@@ -431,98 +458,62 @@ def needs_imm32_spill(src: str, dst: str) -> bool:
         return False
     if v in masm.FMT1_IMM_LUT or masm.fits_signed(v, 21):
         return False
-    norm_d = "RFW0" if re.match(r"^r\d+$", dst, re.IGNORECASE) else dst
+    norm_d = ("RFW0" if int(dst[1:]) < 32 else "RFW1") if re.match(r"^r\d+$", dst, re.IGNORECASE) else dst
     return not any(norm_d in masm.BUS_DST_MAP[b] for b in masm.FMT_BUSES[2])
+
+
+def guard_to_mhg(g: Optional[str]) -> str:
+    if g is None:
+        return ""
+    is_pos = g.startswith("?")
+    idx = 1 if g.endswith(".1") else 0
+    if idx == 1:
+        return "B1?" if is_pos else "NB1?"
+    return "B0?" if is_pos else "NB0?"
 
 
 def pack_cycle_moves(
     mapped_moves: List[Tuple[Optional[str], str, str, Optional[str], Optional[str]]]
 ) -> List[Tuple[str, List[Tuple[str, str, str, Optional[str]]]]]:
     """
-    Split a single OpenASIP cycle's moves into 1 or more valid Mahoraga bundles:
+    Split a single OpenASIP cycle's moves into 1 or more valid Mahoraga v0.5 bundles:
       - Separate incompatible LANE widths
       - Separate non-triggering moves from triggering moves if bus/IMM/RFW conflicts occur
-      - Materialize BOOL_RF guard flags on ALU0 before guarded bundles
-    Returns list of (lane, [(guard_str, src_str, dst_str, target_ref), ...]).
+      - Native 1-cycle BOOL_RF guards (B0?/NB0?/B1?) require zero ALU1 setup bundles!
     """
     if not mapped_moves:
         return [("1X32", [])]
 
-    # Group by guard if any move uses a BOOL_RF guard
     bundles: List[Tuple[str, List[Tuple[str, str, str, Optional[str]]]]] = []
-
-    # First handle guard setup if any move in this cycle is guarded
-    # Wait: if a move has guard ?BOOL_RF.k or !BOOL_RF.k, materialize Z flag from r62/r63
-    guards_seen = []
-    for g, *_ in mapped_moves:
-        if g and g not in guards_seen:
-            guards_seen.append(g)
-
-    # Split moves into chunks that share the same LANE and pack into 1 bundle
-    # Put non-triggers before triggers so operand latches precede triggers
     ordered = sorted(
         mapped_moves,
         key=lambda m: (2 if m[2].startswith("GCU0.TRIG_") else (1 if is_trigger_dst(m[2]) else 0)),
     )
 
-    # If multiple distinct guards exist in one cycle, emit each guard group separately
-    guard_groups: List[Tuple[Optional[str], List[Tuple[Optional[str], str, str, Optional[str], Optional[str]]]]] = []
-    if not guards_seen:
-        guard_groups = [(None, ordered)]
-    else:
-        # Process guarded groups BEFORE unguarded triggers so unguarded triggers
-        # fire in the final bundle of this instruction (not before ALU1+2NOPs).
-        by_breg: Dict[Optional[str], List] = {}
-        for m in ordered:
-            g = m[0]
-            breg = None if g is None else ("r62" if g.endswith(".0") else "r63")
-            by_breg.setdefault(breg, []).append(m)
-        unguarded_tail = by_breg.pop(None, None)
-        for breg, grp in by_breg.items():
-            guard_groups.append((breg, grp))
-        if unguarded_tail is not None:
-            guard_groups.append((None, unguarded_tail))
-
-    for breg_setup, grp in guard_groups:
-        if breg_setup is not None:
-            # Emit Z-flag setup on reserved ALU1: test bit[0] only (BOOL_RF is 1-bit)
-            bundles.append(("1X32", [("", breg_setup, "ALU1.A", None), ("", "IMM(1)", "ALU1.TRIG_AND", None)]))
-            bundles.append(("1X32", []))
-            bundles.append(("1X32", []))
-        cur_lane = "1X32"
-        cur_list: List[Tuple[str, str, str, Optional[str]]] = []
-        grp_breg = None
-        for g, s, d, lane, tref in grp:
-            if g is not None and grp_breg is None:
-                grp_breg = "r62" if g.endswith(".0") else "r63"
-            g_str = "" if g is None else ("NZ?" if g.startswith("?") else "Z?")
-            eff_lane = lane or "1X32"
-            cand = cur_list + [(g_str, s, d, tref)]
-            lane_ok = (not cur_list) or (lane is None) or (eff_lane == cur_lane)
-            raw_hazard = any(s == prev_d for _, _, prev_d, _ in cur_list if re.match(r"^r\d+$", prev_d))
-            # If multiple FUs in this cycle need post-trigger RFW0 saves, keep at most 1 FU trigger per bundle
-            # so each FU's save_after_trig runs at exact trig_b + 1.
-            trig_conflict = (
-                is_trigger_dst(d)
-                and any(is_trigger_dst(px[2]) and px[2].split(".")[0] != d.split(".")[0] for px in cur_list)
-                and len({px[2].split(".")[0] for px in grp if is_trigger_dst(px[2])}) > 1
-            )
-            if lane_ok and not raw_hazard and not trig_conflict and can_pack_bundle([(x[0], x[1], x[2]) for x in cand]):
-                if lane is not None:
-                    cur_lane = eff_lane
-                cur_list = cand
-            else:
-                if cur_list:
-                    had_alu = any("ALU0.TRIG_" in x[2] for x in cur_list)
-                    bundles.append((cur_lane, cur_list))
-                    if had_alu and grp_breg is not None:
-                        bundles.append(("1X32", [("", grp_breg, "ALU1.A", None), ("", "IMM(1)", "ALU1.TRIG_AND", None)]))
-                        bundles.append(("1X32", []))
-                        bundles.append(("1X32", []))
+    cur_lane = "1X32"
+    cur_list: List[Tuple[str, str, str, Optional[str]]] = []
+    for g, s, d, lane, tref in ordered:
+        g_str = guard_to_mhg(g)
+        eff_lane = lane or "1X32"
+        cand = cur_list + [(g_str, s, d, tref)]
+        lane_ok = (not cur_list) or (lane is None) or (eff_lane == cur_lane)
+        raw_hazard = any(s == prev_d for _, _, prev_d, _ in cur_list if re.match(r"^r\d+$", prev_d))
+        trig_conflict = (
+            is_trigger_dst(d)
+            and any(is_trigger_dst(px[2]) and px[2].split(".")[0] != d.split(".")[0] for px in cur_list)
+            and len({px[2].split(".")[0] for px in ordered if is_trigger_dst(px[2])}) > 1
+        )
+        if lane_ok and not raw_hazard and not trig_conflict and can_pack_bundle([(x[0], x[1], x[2]) for x in cand]):
+            if lane is not None:
                 cur_lane = eff_lane
-                cur_list = [(g_str, s, d, tref)]
-        if cur_list:
-            bundles.append((cur_lane, cur_list))
+            cur_list = cand
+        else:
+            if cur_list:
+                bundles.append((cur_lane, cur_list))
+            cur_lane = eff_lane
+            cur_list = [(g_str, s, d, tref)]
+    if cur_list:
+        bundles.append((cur_lane, cur_list))
 
     return bundles
 
@@ -568,8 +559,8 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                     pass
         return None
 
-    fu_lat = {"ALU0": 2, "SHIFT0": 2, "MUL0": 2, "LSU0": 3, "LSU1": 3}
-    fu_save_pool = ["r57", "r56", "r55", "r54", "r53", "r52", "r51", "r50", "r49", "r48"]
+    fu_lat = {"ALU0": 2, "ALU1": 2, "SHIFT0": 2, "MUL0": 3, "LSU0": 3, "LSU1": 3}
+    fu_save_pool = ["r57", "r56", "r63", "r62", "r61", "r60", "r59"]
     hazard_edges: List[Tuple[int, str, int]] = []
     normal_producers: Dict[Tuple[int, str], Set[int]] = {}
     for i, ins in enumerate(instructions):
@@ -580,7 +571,7 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
             if pfx in fu_lat and (".IN2." in du or ".ADDR." in du):
                 triggered_fus.add(pfx)
         for fu in sorted(triggered_fus):
-            lat = fu_lat[fu]
+            lat = 3 if (fu == "SHIFT0" and any(".PEXT" in d.upper() for _, _, d in ins["moves"])) else fu_lat[fu]
             frontier: List[int] = [i]
             for k in range(1, lat + 1):
                 next_frontier: List[int] = []
@@ -634,41 +625,7 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                         next_frontier.append(cand_li)
                 frontier = next_frontier
 
-    # Pre-scan which ALU0.IN1 writes actually need to be shadowed into r59
-    # (only if a cross-cycle .gt/.gtu without same-cycle ALU0.IN1 is reachable before next ALU0.IN1 write).
-    in1_needs_r59: Set[int] = set()
-    for i, ins in enumerate(instructions):
-        _ms = ins["moves"]
-        if any(d.upper() == "ALU0.IN1" for _, _, d in _ms):
-            # Walk forward up to 16 insns or next unconditional ALU0.IN1 write
-            needed = False
-            for j in range(i + 1, min(len(instructions), i + 20)):
-                jm = instructions[j]["moves"]
-                has_gt_no_in1 = any(
-                    (d.upper().endswith(".GT") or d.upper().endswith(".GTU"))
-                    and d.split(".")[0].upper() == "ALU0"
-                    and not any(gd.upper() == "ALU0.IN1" and gg == g for gg, _, gd in jm)
-                    for g, _, d in jm
-                )
-                if has_gt_no_in1:
-                    needed = True
-                    break
-                if any(g is None and d.upper() == "ALU0.IN1" for g, _, d in jm):
-                    break
-                if any(is_ctrl_move(d) for _, _, d in jm):
-                    # Conservative across branches if any cross-cycle GT exists in proc
-                    needed = any(
-                        (gd.upper().endswith(".GT") or gd.upper().endswith(".GTU"))
-                        and gd.split(".")[0].upper() == "ALU0"
-                        and not any(gd2.upper() == "ALU0.IN1" and gg2 == gg for gg2, _, gd2 in ins2["moves"])
-                        for ins2 in instructions if ins2["proc"] == ins["proc"]
-                        for gg, _, gd in ins2["moves"]
-                    )
-                    break
-            if needed:
-                in1_needs_r59.add(i)
-
-    pool_idx = 0
+    sreg_intervals: Dict[str, List[Tuple[int, int]]] = {r: [] for r in fu_save_pool}
     save_after_trig: Dict[int, Dict[str, str]] = {}
     redirect_fu_read: Dict[Tuple[int, str], str] = {}
     for _fix_iter in range(6):
@@ -678,7 +635,6 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
         read_b_map: Dict[Tuple[int, str], int] = {}
         emitted_exit = False
         ra_in_r58 = False
-        alu0_in1_dirty = False
         cur_proc = None
         for ins_idx, ins in enumerate(instructions):
             # Track raw FU reads/triggers for fixed-point save_after_trig pruning
@@ -722,44 +678,9 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                     return 0
                 return 1
 
-            # Swap operands for GT / GTU (in1 > in2  <==>  in2 < in1 via CMP_LTS / CMP_LTU).
-            # Shadow ALU0.in1 in RF_SHARED.59 whenever written so cross-cycle GT/GTU reuses work.
             raw_moves = list(ins["moves"])
-            has_in1_write = any(d.upper() == "ALU0.IN1" for _, _, d in raw_moves)
-            has_gt = any(d.upper().startswith("ALU0.IN2.GT") for _, _, d in raw_moves)
-            if has_gt:
-                for idx_t, (gt_g, gt_s, gt_d) in enumerate(list(raw_moves)):
-                    du = gt_d.upper()
-                    if du.endswith(".GT") or du.endswith(".GTU"):
-                        fu_pfx = gt_d.split(".")[0].upper()
-                        found_a = False
-                        for idx_a, (ga_g, ga_s, ga_d) in enumerate(raw_moves):
-                            if ga_d.upper() == f"{fu_pfx}.IN1" and ga_g == gt_g:
-                                raw_moves[idx_a] = (ga_g, gt_s, ga_d)
-                                raw_moves[idx_t] = (gt_g, ga_s, gt_d)
-                                found_a = True
-                                if fu_pfx == "ALU0" and ins_idx in in1_needs_r59:
-                                    raw_moves.append((ga_g, ga_s, "RF_SHARED.59"))
-                                    alu0_in1_dirty = True
-                                break
-                        if not found_a and fu_pfx == "ALU0":
-                            raw_moves[idx_t] = (gt_g, "RF_SHARED.59", gt_d)
-                            raw_moves.append((gt_g, gt_s, f"{fu_pfx}.in1"))
-                            alu0_in1_dirty = True
-            else:
-                if has_in1_write:
-                    if ins_idx in in1_needs_r59:
-                        for ga_g, ga_s, ga_d in list(raw_moves):
-                            if ga_d.upper() == "ALU0.IN1" and ga_s.upper() != "RF_SHARED.59":
-                                raw_moves.append((ga_g, ga_s, "RF_SHARED.59"))
-                    alu0_in1_dirty = False
-                elif alu0_in1_dirty and any(d.upper().startswith("ALU0.IN2.") for _, _, d in raw_moves):
-                    trig_g = next((g for g, _, d in raw_moves if d.upper().startswith("ALU0.IN2.")), None)
-                    raw_moves.append((trig_g, "RF_SHARED.59", "ALU0.in1"))
-                    alu0_in1_dirty = False
-
             mapped = []
-            spill_idx = 61
+            spill_idx = 31
             pre_spills = []
             for g, s, d in sorted(raw_moves, key=move_prio):
                 ms, md, lane, tref = map_src_dst(s, d, label_to_idx)
@@ -770,7 +691,7 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                         break
                 if s.upper() == "GCU.RA" and ra_in_r58:
                     ms = "r58"
-                g_str = "" if g is None else ("NZ?" if g.startswith("?") else "Z?")
+                g_str = guard_to_mhg(g)
                 if not can_pack_bundle([(g_str, ms, md)]):
                     sreg = f"r{spill_idx}"
                     spill_idx -= 1
@@ -789,11 +710,9 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
             # BEFORE spills or ALU1+2NOP guard setups so in-flight FU results are never overwritten!
             spill_regs_used = {sp[2] for sp in pre_spills}
             early_bundles_moves = []
-            save_idx = 47
+            save_idx = 55
             saved_fu_map: Dict[str, str] = {}
             new_mapped = []
-            # Snapshot any RF register (r0..r43) that is BOTH read and written in this cycle (WAR hazard
-            # if pack_cycle_moves splits the guarded write and unguarded read across bundles).
             rf_written = {md for _, _, md, _, _ in mapped if re.match(r"^r\d+$", md)}
             rf_read = {ms for _, ms, _, _, _ in mapped if re.match(r"^r\d+$", ms)}
             war_regs = sorted(rf_written & rf_read)
@@ -809,12 +728,38 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                     for g, ms, md, lane, tref in mapped
                 ]
 
+            # Handle WAR hazards on B0/B1 (e.g. cycle both guards on B0 and writes B0)
+            bool_war_set: Set[str] = set()
+            for bw in ("B0", "B1"):
+                writes_bw = any(md == bw for _, _, md, _, _ in mapped)
+                reads_bw = any(
+                    ms == bw or (g is not None and bw in g.upper().replace("BOOL_RF.0", "B0").replace("BOOL_RF.1", "B1"))
+                    for g, ms, _, _, _ in mapped
+                )
+                if writes_bw and reads_bw:
+                    bool_war_set.add(bw)
+            post_bool_writes: List[Tuple[Optional[str], str, str, Optional[str], Optional[str]]] = []
+            if bool_war_set:
+                remapped = []
+                for g, ms, md, lane, tref in mapped:
+                    if md in bool_war_set:
+                        if ".RES" in ms or ".RDATA" in ms:
+                            sreg = f"r{save_idx}"
+                            save_idx -= 1
+                            early_bundles_moves.append((g, ms, sreg, None, None))
+                            post_bool_writes.append((g, sreg, md, lane, tref))
+                        else:
+                            post_bool_writes.append((g, ms, md, lane, tref))
+                    else:
+                        remapped.append((g, ms, md, lane, tref))
+                mapped = remapped
+
             has_guards = any(x[0] is not None for x in mapped)
             for g, ms, md, lane, tref in mapped:
                 is_fu_read = (".RES" in ms or ".RDATA" in ms) and ms not in spill_regs_used
-                if is_fu_read and g is None and not is_trigger_dst(md) and not (md in ("r62", "r63") and has_guards):
+                if is_fu_read and g is None and not is_trigger_dst(md):
                     early_bundles_moves.append((None, ms, md, lane, tref))
-                elif is_fu_read and (g is not None or (md in ("r62", "r63") and has_guards)) and (pre_spills or has_guards):
+                elif is_fu_read and g is not None and (pre_spills or has_guards):
                     if ms not in saved_fu_map:
                         sreg = f"r{save_idx}"
                         save_idx -= 1
@@ -824,7 +769,7 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                 else:
                     new_mapped.append((g, ms, md, lane, tref))
 
-            if early_bundles_moves and (war_map or pre_spills or any(x[0] is not None for x in mapped)):
+            if early_bundles_moves and (war_map or pre_spills or bool_war_set):
                 early_packed = pack_cycle_moves(early_bundles_moves)
                 for p_idx, (lane, b_moves) in enumerate(early_packed):
                     emit_bundle(pre_labels if p_idx == 0 else [], lane, b_moves, False, cur_oids)
@@ -832,34 +777,11 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                 pre_labels = []
                 mapped = new_mapped
 
-            # If any move reads BOOL_RF.0/1 (r62/r63) as a data source (not a guard),
-            # mask bit[0] via reserved ALU1 into r45/r44 so 0xFFFFFFFF -> 0x00000001.
-            bool_data_reads = sorted({
-                ms for _, ms, _, _, _ in mapped if ms in ("r62", "r63")
-            })
-            if bool_data_reads:
-                bmask_map: Dict[str, str] = {}
-                for bm in bool_data_reads:
-                    dst_tmp = "r45" if bm == "r62" else "r44"
-                    bmask_map[bm] = dst_tmp
-                    emit_bundle(pre_labels, "1X32", [("", bm, "ALU1.A", None), ("", "IMM(1)", "ALU1.TRIG_AND", None)], False, cur_oids)
-                    cur_oids = set()
-                    pre_labels = []
-                    emit_bundle([], "1X32", [], False)
-                    emit_bundle([], "1X32", [], False)
-                    emit_bundle([], "1X32", [("", "ALU1.RES", dst_tmp, None)], False)
-                mapped = [
-                    (g, bmask_map.get(ms, ms), md, lane, tref)
-                    for g, ms, md, lane, tref in mapped
-                ]
-                pre_spills = [
-                    (g, bmask_map.get(ms, ms), md, lane, tref)
-                    for g, ms, md, lane, tref in pre_spills
-                ]
-
             # Run ALU1 guard setup BEFORE guarded spills & triggers inside pack_cycle_moves
             mapped = pre_spills + mapped
             packed = pack_cycle_moves(mapped)
+            if post_bool_writes:
+                packed = packed + pack_cycle_moves(post_bool_writes)
             saved_done: Set[str] = set()
             for p_idx, (lane, b_moves) in enumerate(packed):
                 lbls = pre_labels if p_idx == 0 else []
@@ -903,11 +825,30 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
             crosses_jump = cand_h not in (i_h + 1, i_h + 2)
             tb = trig_b_map.get((i_h, fu_h), 0)
             rb = read_b_map.get((cand_h, fu_h), 10**9)
-            if crosses_jump or rb >= tb + fu_lat[fu_h]:
+            edge_lat = 3 if (fu_h == "SHIFT0" and any(".PEXT" in d.upper() for _, _, d in instructions[i_h]["moves"])) else fu_lat[fu_h]
+            if crosses_jump or rb >= tb + edge_lat:
                 sreg_alloc = save_after_trig.get(i_h, {}).get(fu_h) or redirect_fu_read.get((cand_h, fu_h))
                 if sreg_alloc is None:
-                    sreg_alloc = fu_save_pool[pool_idx % len(fu_save_pool)]
-                    pool_idx += 1
+                    prods = [i_h] + list(normal_producers.get((cand_h, fu_h), ()))
+                    lo_i = min(prods)
+                    hi_i = cand_h
+                    req_spans = [(lo_i, hi_i)] if lo_i <= hi_i else [(lo_i, len(instructions)), (0, hi_i)]
+                    for cand_r in fu_save_pool:
+                        conflict = False
+                        for a0, b0 in req_spans:
+                            for a1, b1 in sreg_intervals[cand_r]:
+                                if not (b0 < a1 or b1 < a0):
+                                    conflict = True
+                                    break
+                            if conflict:
+                                break
+                        if not conflict:
+                            sreg_alloc = cand_r
+                            break
+                    if sreg_alloc is None:
+                        # Least-loaded fallback if >7 live simultaneously
+                        sreg_alloc = min(fu_save_pool, key=lambda r: len(sreg_intervals[r]))
+                    sreg_intervals[sreg_alloc].extend(req_spans)
                 redirect_fu_read[(cand_h, fu_h)] = sreg_alloc
                 save_after_trig.setdefault(i_h, {})[fu_h] = sreg_alloc
                 added_hazard = True
@@ -937,18 +878,9 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
         lbls, _, _, _, oids = b
         return bool(lbls) or bool(oids & referenced_orig_ids)
 
-    def is_alu1_guard_bundle(b: Tuple) -> Optional[str]:
-        _, _, bm, is_h, _ = b
-        if is_h or len(bm) != 2:
-            return None
-        if bm[0][0] == "" and bm[0][1] in ("r62", "r63") and bm[0][2] == "ALU1.A":
-            if bm[1][0] == "" and bm[1][1] == "IMM(1)" and bm[1][2] == "ALU1.TRIG_AND":
-                return bm[0][1]
-        return None
-
     def safe_to_shrink(bundles_list: List[Tuple], del_start: int, del_count: int) -> bool:
         """True if deleting del_count bundles at del_start does not violate any FU latency."""
-        lat_map = {"ALU0": 2, "ALU1": 2, "SHIFT0": 2, "MUL0": 2, "LSU0": 3, "LSU1": 3, "GCU0": 2}
+        lat_map = {"ALU0": 2, "ALU1": 2, "SHIFT0": 2, "MUL0": 3, "LSU0": 3, "LSU1": 3, "GCU0": 2}
         # Check triggers in [del_start - 3, del_start - 1]
         for ti in range(max(0, del_start - 3), del_start):
             for _, _, md, _ in bundles_list[ti][2]:
@@ -956,7 +888,7 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                 if pfx in lat_map and ".TRIG_" in md:
                     if pfx == "GCU0" and md != "GCU0.TRIG_CSR_RD":
                         continue
-                    lat = lat_map[pfx]
+                    lat = 3 if md == "SHIFT0.TRIG_PEXT" else lat_map[pfx]
                     # Check if any bundle at or after del_start + del_count reads pfx output
                     # within (ti + lat) + 1 (or before next trigger).
                     for ri in range(del_start + del_count, min(len(bundles_list), ti + lat + del_count)):
@@ -969,49 +901,6 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                         if reads_pfx and (ri - del_count) < ti + lat:
                             return False
         return True
-
-    # Pass A: Eliminate redundant ALU1 BOOL_RF guard setups when same breg is already live
-    # and ALU0 has not overwritten the global Z flag.
-    opt_a: List[Tuple[List[str], str, List[Tuple[str, str, str, Optional[str]]], bool, Set[int]]] = []
-    alu1_live: Optional[str] = None
-    alu0_rem = 0
-    idx = 0
-    while idx < len(all_bundles):
-        b = all_bundles[idx]
-        lbls, lane, bm, is_h, oids = b
-        if is_tgt_bundle(b):
-            alu1_live = None
-            alu0_rem = 2
-        breg = is_alu1_guard_bundle(b)
-        if (
-            breg is not None
-            and idx + 3 < len(all_bundles)
-            and not all_bundles[idx + 1][2] and not all_bundles[idx + 1][3] and not is_tgt_bundle(all_bundles[idx + 1])
-            and not all_bundles[idx + 2][2] and not all_bundles[idx + 2][3] and not is_tgt_bundle(all_bundles[idx + 2])
-            and alu1_live == breg and alu0_rem == 0
-            and not (idx > 0 and any("GCU0.TRIG_JUMP" in m[2] or "GCU0.TRIG_CALL" in m[2] for m in all_bundles[idx - 1][2]))
-            and safe_to_shrink(all_bundles, idx, 3)
-        ):
-            nb_lbls, nb_lane, nb_bm, nb_h, nb_oids = all_bundles[idx + 3]
-            all_bundles[idx + 3] = (lbls + nb_lbls, nb_lane, nb_bm, nb_h, oids | nb_oids)
-            idx += 3
-            continue
-
-        opt_a.append(b)
-        if alu0_rem > 0:
-            alu0_rem -= 1
-            if alu0_rem == 0:
-                alu1_live = None
-        if breg is not None:
-            alu1_live = breg
-        if any(m[2].startswith("ALU0.TRIG_") for m in bm):
-            alu0_rem = 2
-        if any(m[2] in ("r62", "r63") for m in bm):
-            alu1_live = None
-        if any("GCU0.TRIG_JUMP" in m[2] or "GCU0.TRIG_CALL" in m[2] for m in bm):
-            alu1_live = None
-        idx += 1
-    all_bundles = opt_a
 
     # Pass B: Merge adjacent straight-line non-trigger bundles into the following bundle
     changed = True
@@ -1032,14 +921,13 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                 b0_is_ctrl_or_trig = any(
                     is_trigger_dst(m[2]) or "GCU0.TRIG_" in m[2] for m in bm0
                 )
-                b1_is_alu1_setup = is_alu1_guard_bundle(b1) is not None
                 if (
                     not h0 and not h1
                     and bm0 and bm1
                     and not is_tgt_bundle(b1)
                     and not prev_is_ctrl
                     and not b0_is_ctrl_or_trig
-                    and not b1_is_alu1_setup
+                    and not any(".RES" in m[1] or ".RDATA" in m[1] or ".CSR" in m[1] for m in bm0)
                     and not any(".RES" in m[1] or ".RDATA" in m[1] for m in bm1)
                     and safe_to_shrink(all_bundles, i, 1)
                     and (lane0 == lane1 or lane0 == "1X32" or lane1 == "1X32")
@@ -1047,7 +935,10 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                     w0 = {m[2] for m in bm0}
                     w1 = {m[2] for m in bm1}
                     r1 = {m[1] for m in bm1}
-                    if not (w0 & r1) and not (w0 & w1):
+                    g1_b0 = any(m[0] in ("B0?", "NB0?") for m in bm1)
+                    g1_b1 = any(m[0] in ("B1?", "NB1?") for m in bm1)
+                    guard_haz = ("B0" in w0 and g1_b0) or ("B1" in w0 and g1_b1)
+                    if not guard_haz and not (w0 & r1) and not (w0 & w1):
                         merged_moves = bm0 + bm1
                         if can_pack_bundle([(m[0], m[1], m[2]) for m in merged_moves]):
                             merged_lane = lane1 if lane0 == "1X32" else lane0
@@ -1058,31 +949,6 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
             opt_b.append(b)
             i += 1
         all_bundles = opt_b
-
-    # Pass C: Fill ALU1 guard NOP slots (idx+1, idx+2) with independent unguarded moves from idx+4
-    opt_c: List[Tuple[List[str], str, List[Tuple[str, str, str, Optional[str]]], bool, Set[int]]] = list(all_bundles)
-    idx = 0
-    while idx + 4 < len(opt_c):
-        b0, b1, b2, b3, b4 = opt_c[idx], opt_c[idx + 1], opt_c[idx + 2], opt_c[idx + 3], opt_c[idx + 4]
-        if (
-            is_alu1_guard_bundle(b0) is not None
-            and not b1[2] and not b1[3] and not is_tgt_bundle(b1)
-            and not b2[2] and not b2[3] and not is_tgt_bundle(b2)
-            and not is_tgt_bundle(b3) and not b3[3]
-            and b4[2] and not b4[3] and not is_tgt_bundle(b4)
-            and all(m[0] == "" for m in b4[2])
-            and not any(m[2].startswith("ALU0.TRIG_") or m[2].startswith("ALU1.TRIG_") or "GCU0.TRIG_" in m[2] or m[2] in ("r62", "r63") for m in b4[2])
-            and not any(".RES" in m[1] or ".RDATA" in m[1] for m in b4[2])
-            and safe_to_shrink(opt_c, idx + 4, 1)
-        ):
-            w3, r3 = {m[2] for m in b3[2]}, {m[1] for m in b3[2]}
-            w4, r4 = {m[2] for m in b4[2]}, {m[1] for m in b4[2]}
-            if not (w4 & r3) and not (w4 & w3) and not (w3 & r4):
-                opt_c[idx + 2] = (b2[0], b4[1], b4[2], False, b2[4] | b4[4])
-                del opt_c[idx + 4]
-                continue
-        idx += 1
-    all_bundles = opt_c
 
     # Rebuild orig_to_new_idx after bundle optimizations
     orig_to_new_idx = {}

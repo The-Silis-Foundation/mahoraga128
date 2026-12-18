@@ -34,6 +34,11 @@ entity fu_gcu is
     alu_fc_i     : in  std_logic_vector(0 to N_ALU_SWAR-1);
     alu_fany_i   : in  std_logic_vector(0 to N_ALU_SWAR-1);
     alu_fall_i   : in  std_logic_vector(0 to N_ALU_SWAR-1);
+    -- Native BOOL_RF write ports (from transport buses DST_B0 / DST_B1)
+    b0_we_i      : in  std_logic := '0';
+    b0_data_i    : in  std_logic := '0';
+    b1_we_i      : in  std_logic := '0';
+    b1_data_i    : in  std_logic := '0';
     -- Diagnostic / fault inputs
     lsu_wcoll_i  : in  std_logic;
     mem_err_i    : in  std_logic;
@@ -157,7 +162,7 @@ begin
           err_sticky <= '1';
         end if;
 
-        -- Update architectural flags from ALU_SWAR units (priority: lowest index)
+        -- Update architectural flags & native BOOL_RF
         flags_reg.event <= event_i;
         for i in N_ALU_SWAR-1 downto 0 loop
           if alu_fwe_i(i) = '1' then
@@ -167,6 +172,12 @@ begin
             flags_reg.all_f <= alu_fall_i(i);
           end if;
         end loop;
+        if b0_we_i = '1' then
+          flags_reg.b0 <= b0_data_i;
+        end if;
+        if b1_we_i = '1' then
+          flags_reg.b1 <= b1_data_i;
+        end if;
 
         if a_we_i = '1' then
           op_a_reg <= a_data_i;
@@ -175,19 +186,20 @@ begin
         -- Default clear redirect pulse
         redir_pend_reg <= '0';
         v_trig_br      := false;
+        v_target       := trig_b_i;
 
         -- GCU Trigger operations
         if trig_we_i = '1' then
           case trig_op_i is
             when GCU_OP_JUMP =>
               redir_pend_reg <= '1';
-              redir_pc_reg   <= trig_b_i;
+              redir_pc_reg   <= v_target;
               v_trig_br      := true;
 
             when GCU_OP_CALL =>
               link_reg       <= std_logic_vector(unsigned(pc_exec_reg) + PC_INC);
               redir_pend_reg <= '1';
-              redir_pc_reg   <= trig_b_i;
+              redir_pc_reg   <= v_target;
               v_trig_br      := true;
 
             when GCU_OP_TBL_BASE =>
@@ -203,7 +215,7 @@ begin
               v_trig_br      := true;
 
             when GCU_OP_CSR_RD =>
-              v_csr_addr := to_integer(unsigned(trig_b_i(7 downto 0)));
+              v_csr_addr := to_integer(unsigned(trig_b_i(4 downto 0)));
               case v_csr_addr is
                 when CSR_STATUS =>
                   v_status := (others => '0');
@@ -218,6 +230,8 @@ begin
                   v_flags_v(2) := flags_reg.any_f;
                   v_flags_v(3) := flags_reg.all_f;
                   v_flags_v(4) := flags_reg.event;
+                  v_flags_v(5) := flags_reg.b0;
+                  v_flags_v(6) := flags_reg.b1;
                   csr_rdata_reg <= v_flags_v;
                 when CSR_LINK =>
                   csr_rdata_reg <= link_reg;
@@ -234,7 +248,7 @@ begin
               end case;
 
             when GCU_OP_CSR_WR =>
-              v_csr_addr := to_integer(unsigned(trig_b_i(7 downto 0)));
+              v_csr_addr := to_integer(unsigned(trig_b_i(4 downto 0)));
               if v_csr_addr = CSR_STATUS then
                 if op_a_reg(0) = '0' then
                   wcoll_sticky <= '0';
@@ -257,15 +271,7 @@ begin
           if v_trig_br then
             -- Branch triggered this cycle: redirect next cycle, cancel repeat
             rep_cnt_reg  <= (others => '0');
-            pc_fetch_reg <= redir_pc_reg;
-            -- Note: redir_pc_reg is assigned non-blocking above, so use v_target/trig_b_i
-            if trig_op_i = GCU_OP_TBL_JUMP then
-              pc_fetch_reg <= std_logic_vector(
-                unsigned(tbl_base_reg) + shift_left(unsigned(trig_b_i), to_integer(tbl_stride_reg))
-              );
-            else
-              pc_fetch_reg <= trig_b_i;
-            end if;
+            pc_fetch_reg <= v_target;
           elsif bundle_val_i = '1' and halt_i = '1' and rep_cnt_reg = 0 then
             halted_reg <= '1';
           elsif bundle_val_i = '1' and rep_cnt_reg /= 0 then

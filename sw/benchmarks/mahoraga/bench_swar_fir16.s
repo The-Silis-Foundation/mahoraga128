@@ -13,9 +13,11 @@ loop:
     r2 -> MUL0.A
     IMM(13) -> MUL0.TRIG_MUL
     NOP
+    NOP
     MUL0.RES -> ALU0.A ; IMM(0xFF) -> ALU0.TRIG_AND
     r2 -> MUL0.A
     IMM(29) -> MUL0.TRIG_MUL
+    NOP
     ALU0.RES -> ALU1.A ; IMM(64) -> ALU1.TRIG_SUB
     MUL0.RES -> ALU0.A ; IMM(0xFF) -> ALU0.TRIG_AND
     ALU1.RES -> r3                      # x0
@@ -28,9 +30,11 @@ loop:
     r3 -> MUL0.A
     IMM(17) -> MUL0.TRIG_MUL
     NOP
+    NOP
     MUL0.RES -> r5
     r4 -> MUL0.A
     IMM(-9) -> MUL0.TRIG_MUL
+    NOP
     NOP
     MUL0.RES -> ALU0.A ; r5 -> ALU0.TRIG_ADD
     r2 -> ALU1.A ; IMM(1) -> ALU1.TRIG_ADD
@@ -42,6 +46,7 @@ loop:
     NOP
     ALU0.RES -> MUL0.A
     r21 -> MUL0.TRIG_MUL
+    NOP
     NOP
     MUL0.RES -> SHIFT0.A
     IMM(13) -> SHIFT0.TRIG_SRL

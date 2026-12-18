@@ -17,6 +17,7 @@ loop:
     r4 -> MUL0.A
     r21 -> MUL0.TRIG_MUL
     NOP
+    NOP
     MUL0.RES -> ALU0.A
     r20 -> ALU0.TRIG_XOR
     NOP
@@ -41,6 +42,7 @@ loop:
     NOP
     ALU0.RES -> MUL0.A
     r23 -> MUL0.TRIG_MUL
+    NOP
     NOP
     MUL0.RES -> SHIFT0.A
     IMM(13) -> SHIFT0.TRIG_SRL
@@ -93,6 +95,7 @@ crc_cnt:
     NOP
     ALU0.RES -> MUL0.A
     r23 -> MUL0.TRIG_MUL
+    NOP
     NOP
     MUL0.RES -> SHIFT0.A
     IMM(13) -> SHIFT0.TRIG_SRL

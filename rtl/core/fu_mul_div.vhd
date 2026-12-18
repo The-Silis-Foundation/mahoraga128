@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- =============================================================================
--- Mahoraga v0 - Registered Pipelined MUL/MAC/DOT + Iterative Radix-2 DIV/REM
+-- Mahoraga v0.5 - 2-Stage Pipelined MUL/MAC/DOT + Iterative Radix-2 DIV/REM
 -- 100% Vendor-Independent VHDL-2008 (Zero combinational '/' or 'rem')
+-- Stage 0 (trig_we_i) -> Stage 1 (DSP/lane prod reg) -> Stage 2 (MAC/DOT/res_reg)
 -- =============================================================================
 library ieee;
 use ieee.std_logic_1164.all;
@@ -25,23 +26,33 @@ entity fu_mul_div is
 end entity fu_mul_div;
 
 architecture rtl of fu_mul_div is
-  signal op_a_reg : xlen_t := (others => '0');
-  signal op_b_reg : xlen_t := (others => '0');
-  signal opc_reg  : std_logic_vector(3 downto 0) := (others => '0');
-  signal trig_reg : std_logic := '0';
-  signal acc_reg  : xlen_t := (others => '0');
-  signal res_reg  : xlen_t := (others => '0');
+  constant NUM_DOT_LANES : natural := XLEN / 8;
+  type dot_lane_arr_t is array (0 to NUM_DOT_LANES-1) of signed(15 downto 0);
+
+  signal op_a_reg      : xlen_t := (others => '0');
+  signal op_b_reg      : xlen_t := (others => '0');
+  signal opc_reg       : std_logic_vector(3 downto 0) := (others => '0');
+  signal trig_reg      : std_logic := '0';
+
+  -- Stage 1 pipeline registers (breaks DSP48E1 -> CARRY4 critical path)
+  signal s1_mul_val    : std_logic := '0';
+  signal s1_opc_reg    : std_logic_vector(3 downto 0) := (others => '0');
+  signal s1_prod_reg   : signed(2*XLEN+1 downto 0) := (others => '0');
+  signal s1_dot_lanes  : dot_lane_arr_t := (others => (others => '0'));
+
+  signal acc_reg       : xlen_t := (others => '0');
+  signal res_reg       : xlen_t := (others => '0');
 
   -- Iterative radix-2 restoring divider state (XLEN cycles)
-  signal div_busy  : std_logic := '0';
-  signal div_cnt   : natural range 0 to XLEN := 0;
-  signal div_num   : unsigned(XLEN-1 downto 0) := (others => '0');
-  signal div_den   : unsigned(XLEN-1 downto 0) := (others => '0');
-  signal div_rem   : unsigned(XLEN-1 downto 0) := (others => '0');
-  signal div_quo   : unsigned(XLEN-1 downto 0) := (others => '0');
-  signal div_q_neg : std_logic := '0';
-  signal div_r_neg : std_logic := '0';
-  signal div_is_rm : std_logic := '0';
+  signal div_busy      : std_logic := '0';
+  signal div_cnt       : natural range 0 to XLEN := 0;
+  signal div_num       : unsigned(XLEN-1 downto 0) := (others => '0');
+  signal div_den       : unsigned(XLEN-1 downto 0) := (others => '0');
+  signal div_rem       : unsigned(XLEN-1 downto 0) := (others => '0');
+  signal div_quo       : unsigned(XLEN-1 downto 0) := (others => '0');
+  signal div_q_neg     : std_logic := '0';
+  signal div_r_neg     : std_logic := '0';
+  signal div_is_rm     : std_logic := '0';
 begin
 
   res_o <= res_reg;
@@ -62,21 +73,25 @@ begin
   begin
     if rising_edge(clk_i) then
       if rst_i = '1' then
-        op_a_reg  <= (others => '0');
-        op_b_reg  <= (others => '0');
-        opc_reg   <= (others => '0');
-        trig_reg  <= '0';
-        acc_reg   <= (others => '0');
-        res_reg   <= (others => '0');
-        div_busy  <= '0';
-        div_cnt   <= 0;
-        div_num   <= (others => '0');
-        div_den   <= (others => '0');
-        div_rem   <= (others => '0');
-        div_quo   <= (others => '0');
-        div_q_neg <= '0';
-        div_r_neg <= '0';
-        div_is_rm <= '0';
+        op_a_reg     <= (others => '0');
+        op_b_reg     <= (others => '0');
+        opc_reg      <= (others => '0');
+        trig_reg     <= '0';
+        s1_mul_val   <= '0';
+        s1_opc_reg   <= (others => '0');
+        s1_prod_reg  <= (others => '0');
+        s1_dot_lanes <= (others => (others => '0'));
+        acc_reg      <= (others => '0');
+        res_reg      <= (others => '0');
+        div_busy     <= '0';
+        div_cnt      <= 0;
+        div_num      <= (others => '0');
+        div_den      <= (others => '0');
+        div_rem      <= (others => '0');
+        div_quo      <= (others => '0');
+        div_q_neg    <= '0';
+        div_r_neg    <= '0';
+        div_is_rm    <= '0';
       else
         if a_we_i = '1' then
           op_a_reg <= a_data_i;
@@ -86,6 +101,9 @@ begin
           op_b_reg <= trig_b_i;
           opc_reg  <= trig_op_i;
         end if;
+
+        -- Default clear Stage 1 valid
+        s1_mul_val <= '0';
 
         -- Iterative radix-2 restoring divider step
         if G_DIV_EN and div_busy = '1' then
@@ -122,42 +140,58 @@ begin
           end if;
         end if;
 
-        -- Trigger stage (single shared (XLEN+1)x(XLEN+1) signed multiplier)
-        if trig_reg = '1' then
-          if opc_reg = MUL_OP_MULHU then
-            v_a_ext := signed('0' & op_a_reg);
-          else
-            v_a_ext := signed(op_a_reg(XLEN-1) & op_a_reg);
-          end if;
-          if opc_reg = MUL_OP_MULHU or opc_reg = MUL_OP_MULHSU then
-            v_b_ext := signed('0' & op_b_reg);
-          else
-            v_b_ext := signed(op_b_reg(XLEN-1) & op_b_reg);
-          end if;
-          v_prod := v_a_ext * v_b_ext;
-          v_res  := (others => '0');
-
-          case opc_reg is
+        -- Stage 2: Accumulate MAC / sum DOT lanes / mux MUL result into res_reg
+        if s1_mul_val = '1' then
+          case s1_opc_reg is
             when MUL_OP_MUL =>
-              res_reg <= std_logic_vector(v_prod(XLEN-1 downto 0));
+              res_reg <= std_logic_vector(s1_prod_reg(XLEN-1 downto 0));
 
             when MUL_OP_MULH | MUL_OP_MULHU | MUL_OP_MULHSU =>
-              res_reg <= std_logic_vector(v_prod(2*XLEN-1 downto XLEN));
+              res_reg <= std_logic_vector(s1_prod_reg(2*XLEN-1 downto XLEN));
 
             when MUL_OP_MAC =>
-              v_res   := std_logic_vector(signed(acc_reg) + v_prod(XLEN-1 downto 0));
+              v_res   := std_logic_vector(signed(acc_reg) + s1_prod_reg(XLEN-1 downto 0));
               acc_reg <= v_res;
               res_reg <= v_res;
 
             when MUL_OP_DOT =>
               v_dot := (others => '0');
-              for i in 0 to (XLEN/8)-1 loop
-                v_dot := v_dot + resize(
-                  signed(op_a_reg((i+1)*8-1 downto i*8)) * signed(op_b_reg((i+1)*8-1 downto i*8)),
-                  XLEN
-                );
+              for i in 0 to NUM_DOT_LANES-1 loop
+                v_dot := v_dot + resize(s1_dot_lanes(i), XLEN);
               end loop;
               res_reg <= std_logic_vector(v_dot);
+
+            when others =>
+              res_reg <= (others => '0');
+          end case;
+        end if;
+
+        -- Stage 1: Single shared (XLEN+1)x(XLEN+1) signed multiplier + DOT lane products
+        if trig_reg = '1' then
+          case opc_reg is
+            when MUL_OP_MUL | MUL_OP_MULH | MUL_OP_MULHU | MUL_OP_MULHSU | MUL_OP_MAC =>
+              if opc_reg = MUL_OP_MULHU then
+                v_a_ext := signed('0' & op_a_reg);
+              else
+                v_a_ext := signed(op_a_reg(XLEN-1) & op_a_reg);
+              end if;
+              if opc_reg = MUL_OP_MULHU or opc_reg = MUL_OP_MULHSU then
+                v_b_ext := signed('0' & op_b_reg);
+              else
+                v_b_ext := signed(op_b_reg(XLEN-1) & op_b_reg);
+              end if;
+              v_prod      := v_a_ext * v_b_ext;
+              s1_prod_reg <= v_prod;
+              s1_opc_reg  <= opc_reg;
+              s1_mul_val  <= '1';
+
+            when MUL_OP_DOT =>
+              for i in 0 to NUM_DOT_LANES-1 loop
+                s1_dot_lanes(i) <= signed(op_a_reg((i+1)*8-1 downto i*8)) *
+                                   signed(op_b_reg((i+1)*8-1 downto i*8));
+              end loop;
+              s1_opc_reg <= opc_reg;
+              s1_mul_val <= '1';
 
             when MUL_OP_DIV | MUL_OP_DIVU | MUL_OP_REM | MUL_OP_REMU =>
               if G_DIV_EN then

@@ -163,6 +163,20 @@ architecture rtl of fu_alu_swar is
       when ALU_OP_SELECT_MASK =>
         res_v := (a_vec and m_vec) or (b_vec and (not m_vec));
 
+      when ALU_OP_CMP_GTU =>
+        if unsigned(b_vec) < unsigned(a_vec) then
+          res_v := (others => '1');
+        else
+          res_v := (others => '0');
+        end if;
+
+      when ALU_OP_CMP_GTS =>
+        if signed(b_vec) < signed(a_vec) then
+          res_v := (others => '1');
+        else
+          res_v := (others => '0');
+        end if;
+
       when others =>
         res_v := (others => '0');
     end case;

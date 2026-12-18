@@ -27,7 +27,7 @@ start:
     LANE=4x8 ; IMM(0x11993388) -> ALU0.TRIG_CMP_EQ
     NOP
     ANY? IMM(1) -> r4                   # ANY=1 -> r4=1
-    ALL? IMM(2) -> r4                   # ALL=0 -> skipped
+    B1? IMM(2) -> r4                    # B1=0 -> skipped
 
     # 3. SHIFT_PERM mask-driven PEXT on non-contiguous bitfield
     IMM(0xA5A5F00D) -> SHIFT0.A
@@ -37,10 +37,10 @@ start:
     NOP
     SHIFT0.RES -> r5                    # PEXT result saved to r5 (3-cycle PEXT)
 
-    # 4. Shared RF Indirect Indexing (Packed 5-bit-lane RF_IND: RFW0=3, RFR0=3, RFR1=3 -> 0x0C63)
+    # 4. Shared RF Indirect Indexing (Packed 5-bit-lane RF_IND: RFW0=3, RFR0=3, RFR1=3 -> 0x0C63 on RF_A r0..31)
     IMM(0x0C63) -> RF_IND
-    IMM(0xCAFE) -> r32[ind]             # writes r35 = 0xCAFE
-    r32[ind] -> r6                      # reads r35 -> r6 = 0xCAFE
+    IMM(0xCAFE) -> r16[ind]             # writes r19 = 0xCAFE
+    r16[ind] -> r6                      # reads r19 -> r6 = 0xCAFE
 
     # 5. GCU REPEAT hardware loop (4 iterations: r7 += 10)
     IMM(0) -> r7
