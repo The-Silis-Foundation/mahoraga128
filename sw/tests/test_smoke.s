@@ -34,7 +34,8 @@ start:
     IMM(0x0F0F00FF) -> r12
     r12 -> SHIFT0.TRIG_PEXT
     NOP
-    SHIFT0.RES -> r5                    # PEXT result saved to r5
+    NOP
+    SHIFT0.RES -> r5                    # PEXT result saved to r5 (3-cycle PEXT)
 
     # 4. Shared RF Indirect Indexing (Packed 5-bit-lane RF_IND: RFW0=3, RFR0=3, RFR1=3 -> 0x0C63)
     IMM(0x0C63) -> RF_IND

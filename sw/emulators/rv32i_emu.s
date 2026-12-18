@@ -57,6 +57,7 @@ fetch_loop:
     IMM(0x01FF8F80) -> r4
     r4 -> SHIFT0.TRIG_PEXT
     NOP
+    NOP
     SHIFT0.RES -> RF_IND                # 1-instruction packed RF_IND setup!
 
     # Extract opcode[6:2] (bits [6:2], 5 bits -> 0..31) via BEXT (off=2, wid=5 -> (5<<6)|2 = 0x142)
@@ -275,6 +276,7 @@ exec_op:
     # Restore packed RF_IND for rd writeback
     r3 -> SHIFT0.A
     r4 -> SHIFT0.TRIG_PEXT
+    NOP
     NOP
     SHIFT0.RES -> RF_IND
 

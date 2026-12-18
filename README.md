@@ -33,18 +33,19 @@
 ## Locked `v0` Baseline & Verification Status
 - **Baseline:** `XLEN=32` (generic-tested to `64`), `NUM_BUSES=8`, `INST_WIDTH=128`, `RF_NUM_REGS=64` (`4R/1W`, packed `RF_IND`, `CSR_RF_SINK`), `2× ALU_SWAR`, `1× SHIFT_PERM`, `1× MUL_DIV` (`FU_DIV_EN=true`), `2× LSU`, `1× GCU`.
 - **GHDL (`--std=08`) Lockstep Verification:**
-  - `test_smoke.s`: **56 cycles** — 100% cycle-exact lockstep vs. `mahoraga_sim.py`
-  - `test_hardening.s`: **113 cycles** — 100% cycle-exact lockstep vs. `mahoraga_sim.py`
+  - `test_smoke.s`: **55 cycles** — 100% cycle-exact lockstep vs. `mahoraga_sim.py`
+  - `test_hardening.s`: **237 cycles** — 100% cycle-exact lockstep vs. `mahoraga_sim.py`
   - `make test-generics`: **6/6** configurations elaborated cleanly (`Default`, `G_FU_DIV_EN=false`, `G_RF_INDIRECT_EN=false`, `G_SWAR_NIBBLE_EN=true`, `INT_IMEM_EN=false/INT_DMEM_EN=false`, `XLEN=64`).
-- **Pre-Synthesis Note (`v0`):** `fu_mul_div.vhd` currently uses combinational `/` and `rem` inside its registered output stage; this will be replaced with an iterative multi-cycle divider before final FPGA PPA signoff.
+- **Pre-Synthesis Iterative Divider (`v0.4`):** `fu_mul_div.vhd` uses a non-trapping iterative radix-2 divider (`XLEN` cycles) and a single shared 4-DSP multiplier, while `fu_shift_perm.vhd` uses a 2-stage chunked 8-bit `PEXT` pipeline (3 cycles).
 
 ---
 
 ## PPA Fighting Arena Summary (`docs/ppa_arena.md`)
-Verified across **9 workloads (7 families)** in lockstep simulation and **Vivado 2024.2** OOC P&R (`xc7a100tcsg324-1`):
-- **Cycle Speedup vs. Scalar RV32IM (`PicoRV32` / `NEORV32`):** **1.07×–1.60×** (`scalar_control`), **1.13×–1.45×** (`fast_math`), **9.06×–15.63×** (`bitmanip_wire`), **8.46×–20.96×** (`swar_pixel_blend`), **2.50×–4.91×** (`crypto_chacha`), **2.23×–3.19×** (`fp32_matmul8x8` bit-bang IEEE-754). On `int8_gemm32x32`, Mahoraga beats `NEORV32`/`PicoRV32` by **4.77×–6.85×**, while `GEMMrv32`'s dedicated 8×8 systolic CFS wins by **2.17×** (`94,601` vs. `205,476` cycles).
-- **Vivado 2024.2 Post-P&R (`xc7a100tcsg324-1`):** `Mahoraga v0.3` = **9,225 LUTs** (`176` LUTRAMs in `rf_shared`), **1,382 FFs**, **13 DSP48E1**, **29.36 MHz** (bottlenecked by 37-level `PEXT` loop in `fu_shift_perm`); `PicoRV32` = 1,402 LUTs / 778 FFs / 4 DSPs / **142.90 MHz**; `NEORV32_CPU` = 1,515 LUTs / 894 FFs / 4 DSPs / **109.17 MHz**; `GEMMrv32` = 1,670 LUTs / 1,193 FFs / 4 DSPs / **114.12 MHz**.
-- **RV32IM Software Emulator (`sw/emulators/rv32i_emu.s`):** Runs GCC `-O2` `scalar_control` to exact `0x5E26A02F` in **23,518 host cycles** (**64.43 HCPI**).
+Verified across **9 workloads (7 families)** in lockstep simulation, **Vivado 2024.2** OOC P&R (`xc7a100tcsg324-1`), and real **Nexys A7-100T** silicon (JTAG VIO @ **50.00 MHz**):
+- **Cycle Speedup vs. Scalar RV32IM (`PicoRV32` / `NEORV32`):** **1.07×–1.60×** (`scalar_control`), **1.13×–1.45×** (`fast_math`), **9.00×–15.54×** (`bitmanip_wire`), **8.46×–20.96×** (`swar_pixel_blend`), **2.50×–4.91×** (`crypto_chacha`), **2.23×–3.19×** (`fp32_matmul8x8` bit-bang IEEE-754). On `int8_gemm32x32`, Mahoraga beats `NEORV32`/`PicoRV32` by **4.77×–6.85×**, while `GEMMrv32`'s dedicated 8×8 systolic CFS wins by **2.17×** (`94,601` vs. `205,476` cycles).
+- **Vivado 2024.2 Post-P&R (`xc7a100tcsg324-1`):** `Mahoraga v0.4` = **7,874 LUTs** (`176` LUTRAMs in `rf_shared`), **1,425 FFs**, **4 DSP48E1**, **85.22 MHz** (`2.90×` vs. `v0.3`'s `29.36 MHz`); `PicoRV32` = 1,402 LUTs / 778 FFs / 4 DSPs / **142.90 MHz**; `NEORV32_CPU` = 1,515 LUTs / 894 FFs / 4 DSPs / **109.17 MHz**; `GEMMrv32` = 1,670 LUTs / 1,193 FFs / 4 DSPs / **114.12 MHz**.
+- **Nexys A7-100T Silicon (JTAG VIO @ 50.00 MHz):** `Mahoraga v0.4` passed **5/5** workloads (`992` / `11,299` / `2,322` / `7,662` / `101,052` cycles) with exact golden checksums and `WNS = +0.280 ns`.
+- **RV32IM Software Emulator (`sw/emulators/rv32i_emu.s`):** Runs GCC `-O2` `scalar_control` to exact `0x5E26A02F` in **23,944 host cycles** (**65.60 HCPI**).
 
 ## Quickstart
 ```bash

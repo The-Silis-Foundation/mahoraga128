@@ -28,7 +28,8 @@ loop:
     # crc ^= (word & 0xFF)
     r5 -> ALU0.A
     IMM(0xFF) -> ALU0.TRIG_AND
-    SHIFT0.RES -> r6                    # r6 = fields
+    NOP
+    SHIFT0.RES -> r6                    # r6 = fields (3-cycle PEXT)
     ALU0.RES -> ALU1.A
     r2 -> ALU1.TRIG_XOR
     NOP

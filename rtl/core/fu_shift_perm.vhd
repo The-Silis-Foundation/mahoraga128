@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- =============================================================================
--- Mahoraga v0 - Registered Shifter, BEXT/BINS, Mask-Driven PEXT & Permute FU
+-- Mahoraga v0.4 - Registered Shifter, BEXT/BINS, 2-Stage Chunked PEXT & Permute
 -- 100% Vendor-Independent VHDL-2008
 -- =============================================================================
 library ieee;
@@ -25,6 +25,11 @@ entity fu_shift_perm is
 end entity fu_shift_perm;
 
 architecture rtl of fu_shift_perm is
+  constant N_BYTES : natural := XLEN / 8;
+
+  type byte_arr_t is array (0 to N_BYTES-1) of std_logic_vector(7 downto 0);
+  type cnt_arr_t  is array (0 to N_BYTES-1) of unsigned(3 downto 0);
+
   signal op_a_reg : xlen_t := (others => '0');
   signal op_b_reg : xlen_t := (others => '0');
   signal op_c_reg : xlen_t := (others => '0');
@@ -32,6 +37,11 @@ architecture rtl of fu_shift_perm is
   signal lane_reg : lane_mode_t := LANE_1X;
   signal trig_reg : std_logic := '0';
   signal res_reg  : xlen_t := (others => '0');
+
+  -- 2-stage chunked PEXT pipeline registers (breaks 32-bit carry/mux chain)
+  signal pext_pend_reg : std_logic := '0';
+  signal pext_byte_reg : byte_arr_t := (others => (others => '0'));
+  signal pext_cnt_reg  : cnt_arr_t  := (others => (others => '0'));
 begin
 
   res_o <= res_reg;
@@ -45,16 +55,22 @@ begin
     variable v_cnt   : natural;
     variable v_found : boolean;
     variable v_sel   : natural;
+    variable v_b_res : std_logic_vector(7 downto 0);
+    variable v_b_cnt : natural range 0 to 8;
+    variable v_pref  : natural range 0 to XLEN;
   begin
     if rising_edge(clk_i) then
       if rst_i = '1' then
-        op_a_reg <= (others => '0');
-        op_b_reg <= (others => '0');
-        op_c_reg <= (others => '0');
-        opc_reg  <= (others => '0');
-        lane_reg <= LANE_1X;
-        trig_reg <= '0';
-        res_reg  <= (others => '0');
+        op_a_reg      <= (others => '0');
+        op_b_reg      <= (others => '0');
+        op_c_reg      <= (others => '0');
+        opc_reg       <= (others => '0');
+        lane_reg      <= LANE_1X;
+        trig_reg      <= '0';
+        res_reg       <= (others => '0');
+        pext_pend_reg <= '0';
+        pext_byte_reg <= (others => (others => '0'));
+        pext_cnt_reg  <= (others => (others => '0'));
       else
         if a_we_i = '1' then
           op_a_reg <= a_data_i;
@@ -67,6 +83,21 @@ begin
           op_b_reg <= trig_b_i;
           opc_reg  <= trig_op_i;
           lane_reg <= lane_i;
+        end if;
+
+        pext_pend_reg <= '0';
+
+        -- Stage B of 2-stage PEXT: prefix-shift & OR pre-compacted 8-bit chunks
+        if pext_pend_reg = '1' then
+          v_res  := (others => '0');
+          v_pref := 0;
+          for b in 0 to N_BYTES-1 loop
+            v_res := v_res or std_logic_vector(
+              shift_left(resize(unsigned(pext_byte_reg(b)), XLEN), v_pref)
+            );
+            v_pref := v_pref + to_integer(pext_cnt_reg(b));
+          end loop;
+          res_reg <= v_res;
         end if;
 
         if trig_reg = '1' then
@@ -92,6 +123,7 @@ begin
               else
                 v_res := std_logic_vector(shift_left(unsigned(op_a_reg), v_shamt));
               end if;
+              res_reg <= v_res;
 
             when SHF_OP_SRL =>
               if lane_reg = LANE_2X then
@@ -111,6 +143,7 @@ begin
               else
                 v_res := std_logic_vector(shift_right(unsigned(op_a_reg), v_shamt));
               end if;
+              res_reg <= v_res;
 
             when SHF_OP_SRA =>
               if lane_reg = LANE_2X then
@@ -130,12 +163,13 @@ begin
               else
                 v_res := std_logic_vector(shift_right(signed(op_a_reg), v_shamt));
               end if;
+              res_reg <= v_res;
 
             when SHF_OP_ROL =>
-              v_res := std_logic_vector(rotate_left(unsigned(op_a_reg), v_shamt));
+              res_reg <= std_logic_vector(rotate_left(unsigned(op_a_reg), v_shamt));
 
             when SHF_OP_ROR =>
-              v_res := std_logic_vector(rotate_right(unsigned(op_a_reg), v_shamt));
+              res_reg <= std_logic_vector(rotate_right(unsigned(op_a_reg), v_shamt));
 
             when SHF_OP_BEXT =>
               v_off := to_integer(unsigned(op_b_reg(5 downto 0))) mod XLEN;
@@ -145,6 +179,7 @@ begin
                   v_res(i) := op_a_reg(v_off + i);
                 end if;
               end loop;
+              res_reg <= v_res;
 
             when SHF_OP_BINS =>
               v_res := op_a_reg;
@@ -155,42 +190,50 @@ begin
                   v_res(v_off + i) := op_c_reg(i);
                 end if;
               end loop;
+              res_reg <= v_res;
 
             when SHF_OP_PEXT =>
-              -- General, mask-driven parallel bit extract (gathers bits where B[i]=1)
-              v_k := 0;
-              for i in 0 to XLEN-1 loop
-                if op_b_reg(i) = '1' then
-                  v_res(v_k) := op_a_reg(i);
-                  v_k := v_k + 1;
-                end if;
+              -- Stage A: Independent 8-bit chunk PEXT + 4-bit popcount
+              for b in 0 to N_BYTES-1 loop
+                v_b_res := (others => '0');
+                v_b_cnt := 0;
+                for i in 0 to 7 loop
+                  if op_b_reg(b*8 + i) = '1' then
+                    v_b_res(v_b_cnt) := op_a_reg(b*8 + i);
+                    v_b_cnt := v_b_cnt + 1;
+                  end if;
+                end loop;
+                pext_byte_reg(b) <= v_b_res;
+                pext_cnt_reg(b)  <= to_unsigned(v_b_cnt, 4);
               end loop;
+              pext_pend_reg <= '1';
 
             when SHF_OP_BSWAP =>
-              for i in 0 to (XLEN/8)-1 loop
-                v_res((i+1)*8-1 downto i*8) := op_a_reg((XLEN/8-i)*8-1 downto (XLEN/8-1-i)*8);
+              for i in 0 to N_BYTES-1 loop
+                v_res((i+1)*8-1 downto i*8) := op_a_reg((N_BYTES-i)*8-1 downto (N_BYTES-1-i)*8);
               end loop;
+              res_reg <= v_res;
 
             when SHF_OP_SHUFFLE =>
-              -- Byte-level permute: byte i of res selects byte B[2*i+1 : 2*i] of A
-              for i in 0 to (XLEN/8)-1 loop
-                v_sel := to_integer(unsigned(op_b_reg(i*2+1 downto i*2))) mod (XLEN/8);
+              for i in 0 to N_BYTES-1 loop
+                v_sel := to_integer(unsigned(op_b_reg(i*2+1 downto i*2))) mod N_BYTES;
                 v_res((i+1)*8-1 downto i*8) := op_a_reg((v_sel+1)*8-1 downto v_sel*8);
               end loop;
+              res_reg <= v_res;
 
             when SHF_OP_ZIP =>
-              -- Interleave low-half bytes of A and B
               for i in 0 to (XLEN/16)-1 loop
                 v_res((2*i+1)*8-1 downto (2*i)*8)   := op_a_reg((i+1)*8-1 downto i*8);
                 v_res((2*i+2)*8-1 downto (2*i+1)*8) := op_b_reg((i+1)*8-1 downto i*8);
               end loop;
+              res_reg <= v_res;
 
             when SHF_OP_UNZIP =>
-              -- Extract even bytes of A (low half) and B (high half)
               for i in 0 to (XLEN/16)-1 loop
                 v_res((i+1)*8-1 downto i*8)                  := op_a_reg((2*i+1)*8-1 downto (2*i)*8);
                 v_res((i+1+XLEN/16)*8-1 downto (i+XLEN/16)*8) := op_b_reg((2*i+1)*8-1 downto (2*i)*8);
               end loop;
+              res_reg <= v_res;
 
             when SHF_OP_POPCNT =>
               v_cnt := 0;
@@ -199,7 +242,7 @@ begin
                   v_cnt := v_cnt + 1;
                 end if;
               end loop;
-              v_res := std_logic_vector(to_unsigned(v_cnt, XLEN));
+              res_reg <= std_logic_vector(to_unsigned(v_cnt, XLEN));
 
             when SHF_OP_CLZ =>
               v_cnt   := 0;
@@ -213,24 +256,22 @@ begin
                   end if;
                 end if;
               end loop;
-              v_res := std_logic_vector(to_unsigned(v_cnt, XLEN));
+              res_reg <= std_logic_vector(to_unsigned(v_cnt, XLEN));
 
             when SHF_OP_FIRST_MATCH =>
-              -- Index of lowest non-zero byte (0..XLEN/8-1), or all-ones if none
               v_res   := (others => '1');
               v_found := false;
-              for i in 0 to (XLEN/8)-1 loop
+              for i in 0 to N_BYTES-1 loop
                 if not v_found and unsigned(op_a_reg((i+1)*8-1 downto i*8)) /= 0 then
                   v_res   := std_logic_vector(to_unsigned(i, XLEN));
                   v_found := true;
                 end if;
               end loop;
+              res_reg <= v_res;
 
             when others =>
-              v_res := (others => '0');
+              res_reg <= (others => '0');
           end case;
-
-          res_reg <= v_res;
         end if;
       end if;
     end if;

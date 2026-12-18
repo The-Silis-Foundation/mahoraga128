@@ -47,9 +47,9 @@ begin
   res_o <= res_reg;
 
   process (clk_i)
-    variable v_prod_ss : signed(2*XLEN-1 downto 0);
-    variable v_prod_uu : unsigned(2*XLEN-1 downto 0);
-    variable v_prod_su : signed(2*XLEN+1 downto 0);
+    variable v_a_ext   : signed(XLEN downto 0);
+    variable v_b_ext   : signed(XLEN downto 0);
+    variable v_prod    : signed(2*XLEN+1 downto 0);
     variable v_dot     : signed(XLEN-1 downto 0);
     variable v_res     : xlen_t;
     variable v_ua      : unsigned(XLEN-1 downto 0);
@@ -122,31 +122,32 @@ begin
           end if;
         end if;
 
-        -- Trigger stage
+        -- Trigger stage (single shared (XLEN+1)x(XLEN+1) signed multiplier)
         if trig_reg = '1' then
-          v_res := (others => '0');
+          if opc_reg = MUL_OP_MULHU then
+            v_a_ext := signed('0' & op_a_reg);
+          else
+            v_a_ext := signed(op_a_reg(XLEN-1) & op_a_reg);
+          end if;
+          if opc_reg = MUL_OP_MULHU or opc_reg = MUL_OP_MULHSU then
+            v_b_ext := signed('0' & op_b_reg);
+          else
+            v_b_ext := signed(op_b_reg(XLEN-1) & op_b_reg);
+          end if;
+          v_prod := v_a_ext * v_b_ext;
+          v_res  := (others => '0');
+
           case opc_reg is
             when MUL_OP_MUL =>
-              v_prod_ss := signed(op_a_reg) * signed(op_b_reg);
-              res_reg   <= std_logic_vector(v_prod_ss(XLEN-1 downto 0));
+              res_reg <= std_logic_vector(v_prod(XLEN-1 downto 0));
 
-            when MUL_OP_MULH =>
-              v_prod_ss := signed(op_a_reg) * signed(op_b_reg);
-              res_reg   <= std_logic_vector(v_prod_ss(2*XLEN-1 downto XLEN));
-
-            when MUL_OP_MULHU =>
-              v_prod_uu := unsigned(op_a_reg) * unsigned(op_b_reg);
-              res_reg   <= std_logic_vector(v_prod_uu(2*XLEN-1 downto XLEN));
-
-            when MUL_OP_MULHSU =>
-              v_prod_su := signed(op_a_reg(XLEN-1) & op_a_reg) * signed('0' & op_b_reg);
-              res_reg   <= std_logic_vector(v_prod_su(2*XLEN-1 downto XLEN));
+            when MUL_OP_MULH | MUL_OP_MULHU | MUL_OP_MULHSU =>
+              res_reg <= std_logic_vector(v_prod(2*XLEN-1 downto XLEN));
 
             when MUL_OP_MAC =>
-              v_prod_ss := signed(op_a_reg) * signed(op_b_reg);
-              v_res     := std_logic_vector(signed(acc_reg) + v_prod_ss(XLEN-1 downto 0));
-              acc_reg   <= v_res;
-              res_reg   <= v_res;
+              v_res   := std_logic_vector(signed(acc_reg) + v_prod(XLEN-1 downto 0));
+              acc_reg <= v_res;
+              res_reg <= v_res;
 
             when MUL_OP_DOT =>
               v_dot := (others => '0');

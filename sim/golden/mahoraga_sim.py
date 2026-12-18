@@ -132,8 +132,9 @@ class MahoragaGoldenSim:
             for _ in range(2)
         ]
 
-        # 1x SHIFT_PERM
-        self.shf = {"a": 0, "b": 0, "c": 0, "opc": "SLL", "lane": 0, "trig": 0, "res": 0}
+        # 1x SHIFT_PERM (2-stage chunked PEXT)
+        self.shf = {"a": 0, "b": 0, "c": 0, "opc": "SLL", "lane": 0, "trig": 0, "res": 0,
+                    "pext_pend": 0, "pext_res": 0}
 
         # 1x MUL_DIV
         self.mul = {"a": 0, "b": 0, "opc": "MUL", "trig": 0, "acc": 0, "res": 0,
@@ -437,74 +438,79 @@ class MahoragaGoldenSim:
             if alu_t_we[i]:
                 a["b"], a["opc"], a["lane"] = alu_t_b[i], alu_t_op[i], lane
 
-        # SHIFT_PERM
+        # SHIFT_PERM (stage B for 2-stage PEXT)
         s = self.shf
+        if s["pext_pend"]:
+            s["res"] = s["pext_res"]
+            s["pext_pend"] = 0
+
         if s["trig"]:
             oa, ob, oc, opc, sl = s["a"], s["b"], s["c"], s["opc"], s["lane"]
             res = 0
-            if opc == "SLL":
-                if sl == 1:
-                    sh = ob & 0xF
-                    res = (((oa & 0xFFFF) << sh) & 0xFFFF) | ((((oa >> 16) & 0xFFFF) << sh) & 0xFFFF) << 16
-                elif sl == 2:
-                    sh = ob & 0x7
-                    for k in range(4):
-                        res |= (((oa >> (k * 8)) & 0xFF) << sh & 0xFF) << (k * 8)
-                else:
-                    res = u32(oa << (ob & 0x1F))
-            elif opc == "SRL":
-                if sl == 1:
-                    sh = ob & 0xF
-                    res = ((oa & 0xFFFF) >> sh) | (((oa >> 16) & 0xFFFF) >> sh) << 16
-                elif sl == 2:
-                    sh = ob & 0x7
-                    for k in range(4):
-                        res |= (((oa >> (k * 8)) & 0xFF) >> sh) << (k * 8)
-                else:
-                    res = u32(oa >> (ob & 0x1F))
-            elif opc == "SRA":
-                res = u32(s32(oa) >> (ob & 0x1F))
-            elif opc == "ROL":
-                sh = ob & 0x1F
-                res = u32((oa << sh) | (oa >> (32 - sh))) if sh else oa
-            elif opc == "ROR":
-                sh = ob & 0x1F
-                res = u32((oa >> sh) | (oa << (32 - sh))) if sh else oa
-            elif opc == "BEXT":
-                off, wid = ob & 0x1F, (ob >> 6) & 0x3F
-                res = (oa >> off) & ((1 << wid) - 1)
-            elif opc == "BINS":
-                off, wid = ob & 0x1F, (ob >> 6) & 0x3F
-                m = ((1 << wid) - 1) << off
-                res = u32((oa & ~m) | ((oc << off) & m))
-            elif opc == "PEXT":
-                k = 0
+            if opc == "PEXT":
                 for bit in range(32):
                     if (ob >> bit) & 1:
                         if (oa >> bit) & 1:
-                            res |= 1 << k
-                        k += 1
-            elif opc == "BSWAP":
-                res = ((oa & 0xFF) << 24) | ((oa & 0xFF00) << 8) | ((oa >> 8) & 0xFF00) | ((oa >> 24) & 0xFF)
-            elif opc == "SHUFFLE":
-                for k in range(4):
-                    sel = (ob >> (k * 2)) & 0x3
-                    res |= ((oa >> (sel * 8)) & 0xFF) << (k * 8)
-            elif opc == "ZIP":
-                res = (oa & 0xFF) | ((ob & 0xFF) << 8) | (((oa >> 8) & 0xFF) << 16) | (((ob >> 8) & 0xFF) << 24)
-            elif opc == "UNZIP":
-                res = (oa & 0xFF) | (((oa >> 16) & 0xFF) << 8) | ((ob & 0xFF) << 16) | (((ob >> 16) & 0xFF) << 24)
-            elif opc == "POPCNT":
-                res = bin(oa).count("1")
-            elif opc == "CLZ":
-                res = 32 if oa == 0 else (32 - oa.bit_length())
-            elif opc == "FIRST_MATCH":
-                res = 0xFFFFFFFF
-                for k in range(4):
-                    if (oa >> (k * 8)) & 0xFF:
-                        res = k
-                        break
-            s["res"] = u32(res)
+                            res |= 1 << bin(ob & ((1 << bit) - 1)).count("1")
+                s["pext_res"] = u32(res)
+                s["pext_pend"] = 1
+            else:
+                if opc == "SLL":
+                    if sl == 1:
+                        sh = ob & 0xF
+                        res = (((oa & 0xFFFF) << sh) & 0xFFFF) | ((((oa >> 16) & 0xFFFF) << sh) & 0xFFFF) << 16
+                    elif sl == 2:
+                        sh = ob & 0x7
+                        for k in range(4):
+                            res |= (((oa >> (k * 8)) & 0xFF) << sh & 0xFF) << (k * 8)
+                    else:
+                        res = u32(oa << (ob & 0x1F))
+                elif opc == "SRL":
+                    if sl == 1:
+                        sh = ob & 0xF
+                        res = ((oa & 0xFFFF) >> sh) | (((oa >> 16) & 0xFFFF) >> sh) << 16
+                    elif sl == 2:
+                        sh = ob & 0x7
+                        for k in range(4):
+                            res |= (((oa >> (k * 8)) & 0xFF) >> sh) << (k * 8)
+                    else:
+                        res = u32(oa >> (ob & 0x1F))
+                elif opc == "SRA":
+                    res = u32(s32(oa) >> (ob & 0x1F))
+                elif opc == "ROL":
+                    sh = ob & 0x1F
+                    res = u32((oa << sh) | (oa >> (32 - sh))) if sh else oa
+                elif opc == "ROR":
+                    sh = ob & 0x1F
+                    res = u32((oa >> sh) | (oa << (32 - sh))) if sh else oa
+                elif opc == "BEXT":
+                    off, wid = ob & 0x1F, (ob >> 6) & 0x3F
+                    res = (oa >> off) & ((1 << wid) - 1)
+                elif opc == "BINS":
+                    off, wid = ob & 0x1F, (ob >> 6) & 0x3F
+                    m = ((1 << wid) - 1) << off
+                    res = u32((oa & ~m) | ((oc << off) & m))
+                elif opc == "BSWAP":
+                    res = ((oa & 0xFF) << 24) | ((oa & 0xFF00) << 8) | ((oa >> 8) & 0xFF00) | ((oa >> 24) & 0xFF)
+                elif opc == "SHUFFLE":
+                    for k in range(4):
+                        sel = (ob >> (k * 2)) & 0x3
+                        res |= ((oa >> (sel * 8)) & 0xFF) << (k * 8)
+                elif opc == "ZIP":
+                    res = (oa & 0xFF) | ((ob & 0xFF) << 8) | (((oa >> 8) & 0xFF) << 16) | (((ob >> 8) & 0xFF) << 24)
+                elif opc == "UNZIP":
+                    res = (oa & 0xFF) | (((oa >> 16) & 0xFF) << 8) | ((ob & 0xFF) << 16) | (((ob >> 16) & 0xFF) << 24)
+                elif opc == "POPCNT":
+                    res = bin(oa).count("1")
+                elif opc == "CLZ":
+                    res = 32 if oa == 0 else (32 - oa.bit_length())
+                elif opc == "FIRST_MATCH":
+                    res = 0xFFFFFFFF
+                    for k in range(4):
+                        if (oa >> (k * 8)) & 0xFF:
+                            res = k
+                            break
+                s["res"] = u32(res)
 
         if shf_a_we:
             s["a"] = shf_a_d
