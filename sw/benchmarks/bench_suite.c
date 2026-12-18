@@ -8,6 +8,8 @@
 #include <stdio.h>
 #endif
 
+static volatile uint32_t g_zero = 0U;
+
 // ---------------------------------------------------------------------------
 // Exact IEEE-754 Soft-Float Helpers (Round-to-Nearest-Even, Normal/Subnormal=0)
 // Guarantees bit-for-bit identical results across Host, RV32IM, and Mahoraga.
@@ -95,8 +97,9 @@ static inline uint32_t sf_add(uint32_t a, uint32_t b) {
 
 // 1. Scalar Control: Fibonacci + branchy array reduction
 uint32_t bench_scalar_control(void) {
-    uint32_t a = 0U, b = 1U, acc = 0U;
-    for (uint32_t i = 0U; i < 32U; i++) {
+    uint32_t z = g_zero;
+    uint32_t a = z, b = 1U + z, acc = z;
+    for (uint32_t i = 0U; i < 32U + z; i++) {
         uint32_t next = a + b;
         a = b; b = next;
         if ((next & 3U) == 0U) acc += (next >> 1U);
@@ -108,8 +111,9 @@ uint32_t bench_scalar_control(void) {
 
 // 2. Fast Arithmetic / Math: MUL/DIV/MOD, integer sqrt & Horner polynomial
 uint32_t bench_fast_math(void) {
-    uint32_t chk = 0x2468ACE0U;
-    for (uint32_t i = 1U; i <= 16U; i++) {
+    uint32_t z = g_zero;
+    uint32_t chk = 0x2468ACE0U ^ z;
+    for (uint32_t i = 1U; i <= 16U + z; i++) {
         uint32_t n = 100000U + i * 7919U;
         uint32_t d = 17U + (i & 7U) * 13U;
         uint32_t q = n / d;
@@ -131,8 +135,9 @@ uint32_t bench_fast_math(void) {
 
 // 3. Bit-Manip & Wire: CRC-32 + non-contiguous PEXT gather
 uint32_t bench_bitmanip_wire(void) {
-    uint32_t crc = 0xFFFFFFFFU, gathered = 0U;
-    for (uint32_t i = 0U; i < 64U; i++) {
+    uint32_t z = g_zero;
+    uint32_t crc = 0xFFFFFFFFU ^ z, gathered = z;
+    for (uint32_t i = 0U; i < 64U + z; i++) {
         uint32_t word = 0xA5A50000U ^ (i * 0x01010101U);
         uint32_t fields = mhg_pext(word, 0x0F0F00FFU);
         gathered = bench_mix32(gathered, fields);
@@ -147,8 +152,9 @@ uint32_t bench_bitmanip_wire(void) {
 
 // 4. SIMD / SWAR: 4x8 saturating ARGB pixel blend + 2x16 FIR dot-product
 uint32_t bench_swar_pixel_blend(void) {
-    uint32_t chk = 0x12345678U;
-    for (uint32_t i = 0U; i < 64U; i++) {
+    uint32_t z = g_zero;
+    uint32_t chk = 0x12345678U ^ z;
+    for (uint32_t i = 0U; i < 64U + z; i++) {
         uint32_t p0 = 0x70605040U + (i * 0x01010101U);
         uint32_t p1 = 0x20304050U ^ (i * 0x00020103U);
         chk = bench_mix32(chk, mhg_swar_add8_sat(p0, p1));
@@ -157,8 +163,9 @@ uint32_t bench_swar_pixel_blend(void) {
 }
 
 uint32_t bench_swar_fir16(void) {
-    uint32_t chk = 0x87654321U;
-    for (uint32_t i = 0U; i < 32U; i++) {
+    uint32_t z = g_zero;
+    uint32_t chk = 0x87654321U ^ z;
+    for (uint32_t i = 0U; i < 32U + z; i++) {
         int16_t x0 = (int16_t)((i * 13U) & 0xFFU) - 64;
         int16_t x1 = (int16_t)((i * 29U) & 0xFFU) - 64;
         int16_t c0 = 17, c1 = -9;
@@ -172,8 +179,9 @@ uint32_t bench_swar_fir16(void) {
 static inline uint32_t rotl32(uint32_t x, uint32_t n) { return (x << n) | (x >> (32U - n)); }
 
 uint32_t bench_crypto_chacha_mix(void) {
-    uint32_t a = 0x61707865U, b = 0x3320646EU, c = 0x79622D32U, d = 0x6B206574U;
-    for (uint32_t i = 0U; i < 20U; i++) {
+    uint32_t z = g_zero;
+    uint32_t a = 0x61707865U ^ z, b = 0x3320646EU, c = 0x79622D32U, d = 0x6B206574U;
+    for (uint32_t i = 0U; i < 20U + z; i++) {
         a += b; d ^= a; d = rotl32(d, 16U);
         c += d; b ^= c; b = rotl32(b, 12U);
         a += b; d ^= a; d = rotl32(d, 8U);
@@ -187,6 +195,7 @@ uint32_t bench_int8_gemm_sz(uint32_t N) {
     static int8_t A[32][32];
     static int8_t B[32][32];
     static int32_t C[32][32];
+    N += g_zero;
     for (uint32_t r = 0U; r < N; r++) {
         for (uint32_t c = 0U; c < N; c++) {
             A[r][c] = (int8_t)(((int32_t)(r * 3U + c) & 0x1F) - 16);
@@ -219,8 +228,9 @@ uint32_t bench_fp32_matmul8x8(void) {
         0xC0000000U, // -2.0
         0x3F000000U  // 0.5
     };
-    uint32_t chk = 0xF7540000U;
-    for (uint32_t r = 0U; r < 8U; r++) {
+    uint32_t z = g_zero;
+    uint32_t chk = 0xF7540000U ^ z;
+    for (uint32_t r = 0U; r < 8U + z; r++) {
         for (uint32_t c = 0U; c < 8U; c++) {
             uint32_t acc = 0U;
             for (uint32_t k = 0U; k < 8U; k++) {
@@ -235,7 +245,31 @@ uint32_t bench_fp32_matmul8x8(void) {
 }
 
 int main(void) {
-#ifdef __TCE__
+#if defined(__TCE__) && defined(KERNEL_ID)
+    volatile uint32_t *mhg_out = (volatile uint32_t *)0x80000000U;
+    uint32_t res = 0U;
+#if KERNEL_ID == 0
+    res = bench_scalar_control();
+#elif KERNEL_ID == 1
+    res = bench_fast_math();
+#elif KERNEL_ID == 2
+    res = bench_bitmanip_wire();
+#elif KERNEL_ID == 3
+    res = bench_swar_pixel_blend();
+#elif KERNEL_ID == 4
+    res = bench_swar_fir16();
+#elif KERNEL_ID == 5
+    res = bench_crypto_chacha_mix();
+#elif KERNEL_ID == 6
+    res = bench_int8_gemm_sz(8U);
+#elif KERNEL_ID == 7
+    res = bench_int8_gemm_sz(32U);
+#elif KERNEL_ID == 8
+    res = bench_fp32_matmul8x8();
+#endif
+    *mhg_out = res;
+    return (int)(res & 0xFFU);
+#elif defined(__TCE__)
     volatile uint32_t *mhg_out = (volatile uint32_t *)0x80000000U;
     uint32_t c1  = bench_scalar_control();   mhg_out[0] = c1;
     uint32_t c2  = bench_fast_math();        mhg_out[1] = c2;
@@ -269,5 +303,7 @@ int main(void) {
     printf("int8_gemm32x32    : 0x%08X\n", c6b);
     printf("fp32_matmul8x8   : 0x%08X\n", c7);
 #endif
+#if !defined(__TCE__) || !defined(KERNEL_ID)
     return (int)((c1 ^ c2 ^ c3 ^ c4a ^ c4b ^ c5 ^ c6a ^ c6b ^ c7) & 0xFFU);
+#endif
 }

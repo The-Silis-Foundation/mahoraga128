@@ -105,24 +105,31 @@ Pipelining `PEXT` in `fu_shift_perm.vhd` into a 2-stage chunked 8-bit prefix-but
 
 ## 7. 3-Tier Mahoraga Compiler Efficiency (`tcecc` OpenASIP vs. Hand-Tuned `.s`)
 
-Compiled locally via `tcecc 2.2-pre` (`mahoraga-openasip:local`) -> `tpef_to_mahoraga.py` -> `mahoraga_asm.py`, and verified in GHDL (`--std=08`) vs. `mahoraga_sim.py` lockstep:
-- **`smoke_c.c` (`fib(10)` + `sum_array`):** **13 cycles** (`0.15 µs` @ 85.22 MHz), `0x9369B4BD` — **100% GHDL Lockstep PASS**.
-- **`intrinsics_c.c` (`mhg_pext`, `mhg_swar_add8_sat`, `mhg_dot8`, `mhg_clz`, `mhg_rol`):** **48 cycles** (`0.56 µs` @ 85.22 MHz), `0x651B7FA4` (matches native `gcc`) — **100% GHDL Lockstep PASS**.
-- **`bench_suite.c` (60,000-cycle GHDL Lockstep PASS on `bench_plain`):**
+Compiled locally via `tcecc 2.2-pre --little-endian` (`mahoraga-openasip:local`) -> `tpef_to_mahoraga.py` -> `mahoraga_asm.py`, with `ttasim` (`mahoraga_osal.cc` behavioral OSAL) and `mahoraga_sim.py` both achieving **9/9 bit-exact golden checksums** in both **Plain C (`-O3`)** and **C + Intrinsics (`-O3 -D__MAHORAGA__=1`)**:
+- **`smoke_c.c` (`fib(10)` + `sum_array`):** **14 cycles** (`0.16 µs` @ 85.22 MHz), `0x9369B4BD` — **100% GHDL Lockstep PASS**.
+- **`intrinsics_c.c` (`mhg_pext`, `mhg_swar_add8_sat`, `mhg_dot8`, `mhg_clz`, `mhg_rol`):** **51 cycles** (`0.60 µs` @ 85.22 MHz), `0x651B7FA4` (matches native `gcc`) — **100% GHDL Lockstep PASS**.
+- **Per-Kernel Isolated `bench_suite.c` (`-DKERNEL_ID=0..8`, unfolded via `volatile uint32_t g_zero`):**
 
-| Workload | Golden Checksum | Plain C (`-O3`, cyc / µs) | `C + Intrinsics` (`-O3`, cyc / µs) | Hand-Tuned `.s` (cyc / µs) | Plain C / Hand-Tuned |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **`fast_math`** | `0xF87F43EC` | **PASS** (819* / 9.61) | **PASS** (842* / 9.88) | 5,345 / 62.72 | *Clang `-O3` folded* |
-| **`swar_pixel_blend`** | `0x28ECB71A` | **PASS** (49,555 / 581.50) | Lowering fail (`0x0B3C6C0B`) | **2,312** / **27.13** | **21.43×** |
-| **`swar_fir16`** | `0x3B8038A1` | **PASS** (50,381* / 591.19) | **PASS** (2,005* / 23.53) | 1,253 / 14.70 | *Clang `-O3` folded* |
-| **`crypto_chacha`** | `0x9F8E8DF5` | **PASS** (50,379* / 591.16) | **PASS** (2,003* / 23.49) | 762 / 8.94 | *Clang `-O3` folded* |
-| **`scalar_control`** | `0x5E26A02F` | Lowering fail (`0xFDE473B1`) | Lowering fail (`0x7A17E534`) | **982** / **11.52** | — |
-| **`bitmanip_wire`** | `0x9A3321D4` | Lowering fail (`0xE6D6C57E`) | Lowering fail (`0x28E9DCBA`) | **11,289** / **132.47** | — |
-| **`int8_gemm8x8`** | `0x53E18282` | Timeout (>1.5M cyc) | Timeout (>3.0M cyc) | **7,652** / **89.79** | — |
-| **`int8_gemm32x32`** | `0xFFC3F76F` | Timeout (>1.5M cyc) | Timeout (>3.0M cyc) | **205,476** / **2,411.12** | — |
-| **`fp32_matmul8x8`** | `0x8FA985FD` | Timeout (>1.5M cyc) | Timeout (>3.0M cyc) | **101,042** / **1,185.66** | — |
+| Workload | Golden Checksum | `ttasim` Plain C (cyc) | Plain C Lowered (cyc / µs) | `ttasim` Intrinsics (cyc) | `C + Intrinsics` Lowered (cyc / µs) | Hand-Tuned `.s` (cyc / µs) | Lowering Bloat (Plain) | GHDL Lockstep |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`scalar_control`** | `0x5E26A02F` | 623 | **2,181** / 25.59 | 623 | **2,181** / 25.59 | **982** / 11.52 | 3.50× | **PASS (2,181)** |
+| **`fast_math`** | `0xF87F43EC` | 2,888 | **7,390** / 86.72 | 2,888 | **7,390** / 86.72 | **5,345** / 62.72 | 2.56× | **PASS (7,390)** |
+| **`bitmanip_wire`** | `0x9A3321D4` | 26,148 | **101,127** / 1,186.66 | 2,403 | **8,069** / 94.68 | **11,289** / 132.47 | 3.87× | **PASS (8,069 intr)** |
+| **`swar_pixel_blend`** | `0x28ECB71A` | 3,036 | **11,260** / 132.13 | 730 | **2,297** / 26.95 | **2,312** / 27.13 | 3.71× | **PASS (both)** |
+| **`swar_fir16`** | `0x3B8038A1` | 537 | **1,627** / 19.09 | 537 | **1,627** / 19.09 | **1,253** / 14.70 | 3.03× | **PASS (1,627)** |
+| **`crypto_chacha`** | `0x9F8E8DF5` | 774 | **1,425** / 16.72 | 774 | **1,425** / 16.72 | **762** / 8.94 | 1.84× | **PASS (1,425)** |
+| **`int8_gemm8x8`** | `0x53E18282` | 5,935 | **27,643** / 324.37 | 5,935 | **27,643** / 324.37 | **7,652** / 89.79 | 4.66× | **PASS (27,643)** |
+| **`int8_gemm32x32`** | `0xFFC3F76F` | 264,031 | **1,345,363** / 15,786.94 | 264,031 | **1,345,363** / 15,786.94 | **205,476** / 2,411.12 | 5.10× | Sim (`mahoraga_sim`) |
+| **`fp32_matmul8x8`** | `0x8FA985FD` | 80,905 | **297,477** / 3,490.69 | 73,795 | **264,091** / 3,098.93 | **101,042** / 1,185.66 | 3.68× | Sim (`mahoraga_sim`) |
 
-*\*Cumulative cycle timestamp in monolithic `bench_suite.c`; Clang `-O3` constant-folded these deterministic kernels at compile time. Remaining workloads hit a `BOOL_RF` multi-cycle split/guard-hazard limitation in `tpef_to_mahoraga.py` when `tcecc` schedules complex unrolled conditional branches.*
+- **Where the Lowering Bloat Comes From (`swar_pixel_blend` Plain C Profile):**
+  - Raw `tcecc` `.tpef`: **92** parallel VLIW/TTA cycles (**3,036** `ttasim` cycles).
+  - Lowered Mahoraga `k3_plain.s`: **235** bundles (**11,260** `mahoraga_sim` cycles = **3.71×**):
+    - **42 bundles** (`14 × 3` cycles): `ALU1` `BOOL_RF` guard materialization (`ALU1.TRIG_AND` + 2 `NOP`s).
+    - **27 bundles**: single-move in-flight FU result preservation (`save_after_trig` -> `r48..r57`).
+    - **46 total `NOP` bundles**: 28 from `ALU1` guard latency + 18 from branch delay slots / FU latencies.
+    - **56 split bundles**: multi-immediate (>21-bit) spills, `RFW0` 1-write-port contention, and `.GT`/`.GTU` operand-swap splits.
+- **VHDL-to-ADF Sync (`idf_compiler_maker.py`):** All 13 top-level parameters (`XLEN`, `NUM_BUSES`, `RF_NUM_REGS`, `RF_READ_PORTS`, `RF_WRITE_PORTS`, `N_ALU_SWAR`, `N_LSU`, `N_SHIFT_PERM`, `N_MUL_DIV`, `FU_DIV_EN`, `SWAR_NIBBLE_EN`, `RF_INDIRECT_EN`, `FU_AMO_EN`/`FPU`) are dynamically parsed from `rtl/core/mahoraga_pkg.vhd`; `bus_mask_t` (`BUS_MASK_ALL`) and per-FU cycle latencies (`ALU`/`SHIFT`/`MUL`=2, `PEXT`=3, `LSU`=3/2, `GCU`=1 delay slot) are derived from `mahoraga_core.vhd`/`fu_*.vhd`. Note that `C + Intrinsics` on `swar_pixel_blend` (**2,297 cyc**) and `bitmanip_wire` (**8,069 cyc**) already **beats** the hand-tuned `.s` baselines (**2,312** and **11,289 cyc**) thanks to `tcecc`'s loop unrolling and instruction scheduling!
 
 ---
 

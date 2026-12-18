@@ -60,7 +60,9 @@ def indent_xml(elem: ET.Element, level: int = 0) -> None:
             elem.tail = i
 
 
-def build_opp_xml() -> ET.Element:
+def build_opp_xml(cfg: Dict[str, Any]) -> ET.Element:
+    xlen = cfg["XLEN"]
+    wtype = "ULongWord" if xlen == 64 else "UIntWord"
     root = ET.Element("osal", version="0.1")
     custom_ops = [
         ("pext", 2, 1, "Mask-driven parallel bit extract"),
@@ -85,10 +87,10 @@ def build_opp_xml() -> ET.Element:
         ET.SubElement(op, "inputs").text = str(n_in)
         ET.SubElement(op, "outputs").text = str(n_out)
         for idx in range(1, n_in + 1):
-            inp = ET.SubElement(op, "in", {"element-count": "1", "element-width": "32", "id": str(idx), "type": "UIntWord"})
+            inp = ET.SubElement(op, "in", {"element-count": "1", "element-width": str(xlen), "id": str(idx), "type": wtype})
             ET.SubElement(inp, "can-swap")
         for idx in range(1, n_out + 1):
-            ET.SubElement(op, "out", {"element-count": "1", "element-width": "32", "id": str(n_in + idx), "type": "UIntWord"})
+            ET.SubElement(op, "out", {"element-count": "1", "element-width": str(xlen), "id": str(n_in + idx), "type": wtype})
     indent_xml(root)
     return root
 
@@ -108,6 +110,7 @@ def build_adf_xml(cfg: Dict[str, Any]) -> ET.Element:
     bus_names = [f"BUS{i}" for i in range(num_buses)]
 
     root = ET.Element("adf", version="1.19")
+    ET.SubElement(root, "little-endian")
 
     # 1. Buses with guards, segment, and short-immediate support
     for b in bus_names:
@@ -240,8 +243,8 @@ def build_adf_xml(cfg: Dict[str, Any]) -> ET.Element:
         )
 
     # LSU units (3-cycle load, 2-cycle store)
-    ld_ops = ["ldw", "ldh", "ldhu", "ldq", "ldqu"]
-    st_ops = ["stw", "sth", "stq"]
+    ld_ops = ["ld32", "ld16", "ldu16", "ld8", "ldu8"]
+    st_ops = ["st32", "st16", "st8"]
     for i in range(cfg["N_LSU"]):
         ops = [(op, 3, [(1, "addr"), (2, "rdata")]) for op in ld_ops]
         ops += [(op, 2, [(1, "addr"), (2, "wdata")]) for op in st_ops]
@@ -254,9 +257,11 @@ def build_adf_xml(cfg: Dict[str, Any]) -> ET.Element:
         )
 
     # 4. Register Files (RF_SHARED + 1-bit BOOL_RF)
+    # Reserve r44..r63 for tpef_to_mahoraga.py (r62/r63=BOOL_RF, r58=RA, r59=ALU0.A, r44..r57=spill/FU-save)
+    rf_alloc_regs = cfg["RF_NUM_REGS"] - 20 if cfg["RF_NUM_REGS"] >= 32 else cfg["RF_NUM_REGS"]
     rf = ET.SubElement(root, "register-file", name="RF_SHARED")
     ET.SubElement(rf, "type").text = "normal"
-    ET.SubElement(rf, "size").text = str(cfg["RF_NUM_REGS"])
+    ET.SubElement(rf, "size").text = str(rf_alloc_regs)
     ET.SubElement(rf, "width").text = str(xlen)
     ET.SubElement(rf, "max-reads").text = str(cfg["RF_READ_PORTS"])
     ET.SubElement(rf, "max-writes").text = str(cfg["RF_WRITE_PORTS"])
@@ -347,8 +352,8 @@ def build_idf_xml(cfg: Dict[str, Any]) -> ET.Element:
     return root
 
 
-def generate_all(out_dir: Path) -> Dict[str, Any]:
-    cfg = parse_mahoraga_pkg(PKG_VHD)
+def generate_all(out_dir: Path, pkg_vhd: Path = PKG_VHD) -> Dict[str, Any]:
+    cfg = parse_mahoraga_pkg(pkg_vhd)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     opp_path = out_dir / "mahoraga.opp"
@@ -357,7 +362,7 @@ def generate_all(out_dir: Path) -> Dict[str, Any]:
     json_path = out_dir / "mahoraga_config.json"
 
     for path, elem in [
-        (opp_path, build_opp_xml()),
+        (opp_path, build_opp_xml(cfg)),
         (adf_path, build_adf_xml(cfg)),
         (idf_path, build_idf_xml(cfg)),
     ]:
@@ -365,7 +370,7 @@ def generate_all(out_dir: Path) -> Dict[str, Any]:
         ET.parse(path)  # Validate XML well-formedness
 
     json_path.write_text(json.dumps(cfg, indent=2) + "\n")
-    print(f"[idf_compiler_maker] Parsed {PKG_VHD.relative_to(REPO_ROOT)}")
+    print(f"[idf_compiler_maker] Parsed {pkg_vhd}")
     print(f"[idf_compiler_maker] Generated {opp_path}, {adf_path}, {idf_path}, {json_path}")
     return cfg
 
@@ -373,6 +378,8 @@ def generate_all(out_dir: Path) -> Dict[str, Any]:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Mahoraga v0 OpenASIP Compiler Bridge")
     ap.add_argument("--gen-only", action="store_true", help="Generate and validate .adf/.opp/.idf/.json")
+    ap.add_argument("--pkg-vhd", type=Path, default=PKG_VHD, help="Override mahoraga_pkg.vhd path")
+    ap.add_argument("--out-dir", type=Path, default=OUT_DIR, help="Override output directory")
     ap.add_argument("--compile", nargs="+", metavar="SRC", help="Compile C/C++ sources via OpenASIP tcecc")
     ap.add_argument("--rv32-compile", metavar="SRC", help="Compile bare-metal RV32I C via RISC-V GCC")
     ap.add_argument("-o", "--output", type=Path, help="Output file path or prefix")
@@ -380,7 +387,7 @@ def main() -> int:
     ap.add_argument("--intrinsics", action="store_true", help="Define __MAHORAGA__=1 for mahoraga_intrinsics.h")
     args = ap.parse_args()
 
-    generate_all(OUT_DIR)
+    generate_all(args.out_dir, args.pkg_vhd)
 
     if args.gen_only and not args.compile and not args.rv32_compile:
         return 0
@@ -402,6 +409,7 @@ def main() -> int:
         if tcecc == str(wrapper):
             cmd.append("tcecc")
         cmd += [
+            "--little-endian",
             "-a", str(OUT_DIR / "mahoraga.adf"),
             *(["-D__MAHORAGA__=1"] if args.intrinsics else []),
             "-I", str(Path(__file__).resolve().parent),
