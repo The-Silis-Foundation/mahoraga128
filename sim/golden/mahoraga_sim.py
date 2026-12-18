@@ -432,7 +432,7 @@ class MahoragaGoldenSim:
             if rfw_we: self.prof["rfw0"] += 1
             if rfw1_we: self.prof["rfw1"] += 1
             if b0_we or b1_we: self.prof["bool_rf"] += 1
-            if rfr[0][0] or rfr[1][0] or rfw[0]: self.prof["rf_ind"] += 1
+            if rfr[0][0] or rfr[1][0] or (rfw_we and rfw[0][0]): self.prof["rf_ind"] += 1
             if repeat != 0 or self.rep_act: self.prof["repeat"] += 1
 
         # 2. Clock Edge Updates

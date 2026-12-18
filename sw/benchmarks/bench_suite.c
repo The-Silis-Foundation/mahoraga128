@@ -166,10 +166,16 @@ uint32_t bench_swar_fir16(void) {
     uint32_t z = g_zero;
     uint32_t chk = 0x87654321U ^ z;
     for (uint32_t i = 0U; i < 32U + z; i++) {
+#ifdef __MAHORAGA__
+        int32_t x0 = (int32_t)mhg_bext(i * 13U, 0U | (8U << 6U)) - 64;
+        int32_t x1 = (int32_t)mhg_bext(i * 29U, 0U | (8U << 6U)) - 64;
+        int32_t y  = ((x0 << 4) + x0) - ((x1 << 3) + x1);
+#else
         int16_t x0 = (int16_t)((i * 13U) & 0xFFU) - 64;
         int16_t x1 = (int16_t)((i * 29U) & 0xFFU) - 64;
         int16_t c0 = 17, c1 = -9;
         int32_t y = (int32_t)x0 * (int32_t)c0 + (int32_t)x1 * (int32_t)c1;
+#endif
         chk = bench_mix32(chk, (uint32_t)y);
     }
     return chk;

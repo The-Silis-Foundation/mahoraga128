@@ -15,6 +15,7 @@ Mahoraga v0.4 128-bit bundle assembly for tools/asm/mahoraga_asm.py:
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import subprocess
@@ -200,28 +201,7 @@ def reorder_delay_slots(instructions: List[Dict], label_to_idx: Dict[str, int]) 
             ds_ins = out[i + 1]
             non_ctrl = [m for m in ctrl_ins["moves"] if not is_ctrl_move(m[2])]
             only_ctrl = [m for m in ctrl_ins["moves"] if is_ctrl_move(m[2])]
-            ctrl_bool_guards = {
-                m[0].lstrip("?!").upper()
-                for m in only_ctrl
-                if m[0] is not None and "BOOL_RF." in m[0].upper()
-            }
-            ds_bool_after = []
-            if ctrl_bool_guards:
-                moved_bool = [m for m in non_ctrl if m[2].upper() in ctrl_bool_guards]
-                if moved_bool:
-                    non_ctrl = [m for m in non_ctrl if m[2].upper() not in ctrl_bool_guards]
-                    only_ctrl = moved_bool + only_ctrl
-                moved_ds_bool = [m for m in ds_ins["moves"] if m[2].upper() in ctrl_bool_guards]
-                if moved_ds_bool:
-                    ds_ins = {
-                        "orig_idx": ds_ins["orig_idx"],
-                        "labels": ds_ins["labels"],
-                        "proc": ds_ins["proc"],
-                        "moves": [m for m in ds_ins["moves"] if m[2].upper() not in ctrl_bool_guards],
-                    }
-                    ds_bool_after = moved_ds_bool
             if non_ctrl:
-                # Keep non-control moves at exact original cycle T, then ds_ins at T+1, then jump/call at T+2
                 out_final.append({
                     "orig_idx": ctrl_ins["orig_idx"],
                     "labels": ctrl_ins["labels"],
@@ -237,7 +217,6 @@ def reorder_delay_slots(instructions: List[Dict], label_to_idx: Dict[str, int]) 
                     "moves": only_ctrl,
                 })
             else:
-                # Pure jump/call: move delay slot before jump/call, preserving orig_idx on first insn
                 if ds_ins["moves"]:
                     reads_fu = any(
                         any(k in s.upper() for k in (".OUT", ".RDATA"))
@@ -264,14 +243,11 @@ def reorder_delay_slots(instructions: List[Dict], label_to_idx: Dict[str, int]) 
                     "proc": ctrl_ins["proc"],
                     "moves": only_ctrl,
                 })
-            # Every Mahoraga JUMP/CALL has a 1-cycle delay slot; append a NOP delay slot
-            # since ds_ins was hoisted before ctrl_ins so the next block is never
-            # accidentally executed as the delay slot.
             out_final.append({
                 "orig_idx": None,
                 "labels": [],
                 "proc": ctrl_ins["proc"],
-                "moves": ds_bool_after,
+                "moves": [],
             })
             i += 2
             continue
@@ -515,6 +491,22 @@ def pack_cycle_moves(
         key=lambda m: (2 if m[2].startswith("GCU0.TRIG_") else (1 if is_trigger_dst(m[2]) else 0)),
     )
 
+    all_fit_in_one = (
+        len({px[2].split(".")[0] for px in ordered if is_trigger_dst(px[2])}) >= 2
+        and len({l for _, _, _, l, _ in ordered if l is not None}) <= 1
+        and all(px[2].startswith("LSU") for px in ordered if is_trigger_dst(px[2]))
+        and not any(
+            s == prev_d
+            for idx_m, (_, s, _, _, _) in enumerate(ordered)
+            for _, _, prev_d, _, _ in ordered[:idx_m]
+            if re.match(r"^(r\d+|B[01])$", prev_d)
+        )
+        and can_pack_bundle([(guard_to_mhg(g), s, d) for g, s, d, _, _ in ordered])
+    )
+    if all_fit_in_one:
+        eff_l = next((l for _, _, _, l, _ in ordered if l is not None), "1X32")
+        return [(eff_l, [(guard_to_mhg(g), s, d, tref) for g, s, d, _, tref in ordered])]
+
     cur_lane = "1X32"
     cur_list: List[Tuple[str, str, str, Optional[str]]] = []
     for g, s, d, lane, tref in ordered:
@@ -543,7 +535,7 @@ def pack_cycle_moves(
     return bundles
 
 
-def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[Path]) -> None:
+def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[Path] = None, out_pc_map: Optional[Path] = None) -> None:
     disasm = run_openasip_tool("tcedisasm", ["-s", str(adf_path), str(tpef_path)])
     instructions, label_to_idx, dmem_bytes = parse_tcedisasm_sections(disasm)
     instructions = reorder_delay_slots(instructions, label_to_idx)
@@ -1108,6 +1100,11 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
     out_s.write_text("\n".join(lines) + "\n")
     print(f"[tpef_to_mahoraga] Lowered {len(instructions)} TPEF insns -> {len(all_bundles)} Mahoraga bundles -> {out_s}")
 
+    if out_pc_map is not None:
+        out_pc_map.parent.mkdir(parents=True, exist_ok=True)
+        out_pc_map.write_text(json.dumps({str(k): v for k, v in sorted(orig_to_new_idx.items())}, indent=2) + "\n")
+        print(f"[tpef_to_mahoraga] Wrote {len(orig_to_new_idx)} PC map entries -> {out_pc_map}")
+
     if out_dmem is not None:
         while len(dmem_bytes) % 4 != 0:
             dmem_bytes.append(0)
@@ -1131,9 +1128,10 @@ def main() -> int:
     ap.add_argument("-a", "--adf", type=Path, default=DEFAULT_ADF, help="Path to mahoraga.adf")
     ap.add_argument("-o", "--output", type=Path, required=True, help="Output Mahoraga .s path")
     ap.add_argument("--dmem", type=Path, default=None, help="Optional output DMEM .hex path")
+    ap.add_argument("--pc-map", type=Path, default=None, help="Optional output JSON mapping TPEF PC -> L_<bundle>")
     args = ap.parse_args()
 
-    lower_tpef(args.tpef, args.adf, args.output, args.dmem)
+    lower_tpef(args.tpef, args.adf, args.output, args.dmem, args.pc_map)
     return 0
 
 

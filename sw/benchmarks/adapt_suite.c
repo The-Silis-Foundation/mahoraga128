@@ -16,8 +16,13 @@ volatile uint32_t g_zero = 0U;
 // ADAPT_ID=0: Software-Defined CAN 2.0B Transceiver Codec
 // -----------------------------------------------------------------------------
 static uint32_t can_crc15_step(uint32_t crc, uint32_t bit) {
+#ifdef __MAHORAGA__
+    uint32_t nxtbit = (bit ^ mhg_bext(crc, 14U | (1U << 6U))) & 1U;
+    crc = mhg_bext(crc << 1U, 0U | (15U << 6U));
+#else
     uint32_t nxtbit = (bit ^ (crc >> 14U)) & 1U;
     crc = (crc << 1U) & 0x7FFFU;
+#endif
     if (nxtbit) {
         crc ^= 0x4599U;
     }
