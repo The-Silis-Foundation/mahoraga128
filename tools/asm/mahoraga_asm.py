@@ -112,6 +112,7 @@ FMT_BUSES = {
 FMT1_IMM_LUT = {0: 0, 1: 1, 4: 2, -1: 3, 0xFFFFFFFF: 3}
 
 RF_RE = re.compile(r"^r(\d+)(\[ind\])?$", re.IGNORECASE)
+RFR_PINNED_RE = re.compile(r"^(?:RFR([01])|RS([12]))\[ind\]$", re.IGNORECASE)
 IMM_RE = re.compile(r"^IMM\((.+)\)$", re.IGNORECASE)
 
 
@@ -220,13 +221,20 @@ def assemble_lines(lines: List[str]) -> List[int]:
         resolved_moves = []
         for guard, src_s, dst_s in moves:
             m_src = RF_RE.match(src_s)
-            if m_src:
-                idx = int(m_src.group(1))
-                ind = 1 if m_src.group(2) else 0
+            m_pin = RFR_PINNED_RE.match(src_s) if not m_src else None
+            if m_src or m_pin:
+                if m_src:
+                    idx = int(m_src.group(1))
+                    ind = 1 if m_src.group(2) else 0
+                    pinned_port = None
+                else:
+                    idx = 0
+                    ind = 1
+                    pinned_port = int(m_pin.group(1)) if m_pin.group(1) is not None else (int(m_pin.group(2)) - 1)
                 if not (0 <= idx < 64):
                     raise ValueError(f"Line {lineno}: RF index out of range: {idx}")
                 if idx < 32:
-                    key = (idx, ind)
+                    key = (idx, ind, pinned_port)
                     if key not in rf_read_a:
                         if len(rf_read_a) >= 2:
                             raise ValueError(f"Line {lineno}: exceeded 2 RF_A (r0..31) read ports")
@@ -235,7 +243,7 @@ def assemble_lines(lines: List[str]) -> List[int]:
                 else:
                     if ind != 0:
                         raise ValueError(f"Line {lineno}: RF_B (r32..63) does not support +ind")
-                    key = (idx, 0)
+                    key = (idx, 0, None)
                     if key not in rf_read_b:
                         if len(rf_read_b) >= 2:
                             raise ValueError(f"Line {lineno}: exceeded 2 RF_B (r32..63) read ports")
@@ -315,7 +323,10 @@ def assemble_lines(lines: List[str]) -> List[int]:
                                     return res
                                 del used_bus[b]
                         else:
-                            port_range = (0, 1) if s_val[0] < 32 else (2, 3)
+                            if s_val[2] is not None:
+                                port_range = (s_val[2],)
+                            else:
+                                port_range = (0, 1) if s_val[0] < 32 else (2, 3)
                             for p in port_range:
                                 if p in used_ports:
                                     continue
@@ -341,10 +352,10 @@ def assemble_lines(lines: List[str]) -> List[int]:
             raise ValueError(f"Line {lineno}: could not schedule moves onto buses: {resolved_moves} (imm={imm_val})")
 
         fmt, bus_map, port_to_key = assigned
-        rfr0_idx, rfr0_ind = port_to_key.get(0, (0, 0))
-        rfr1_idx, rfr1_ind = port_to_key.get(1, (0, 0))
-        rfr2_idx, _        = port_to_key.get(2, (32, 0))
-        rfr3_idx, _        = port_to_key.get(3, (32, 0))
+        rfr0_idx, rfr0_ind = port_to_key.get(0, (0, 0, None))[:2]
+        rfr1_idx, rfr1_ind = port_to_key.get(1, (0, 0, None))[:2]
+        rfr2_idx, _        = port_to_key.get(2, (32, 0, None))[:2]
+        rfr3_idx, _        = port_to_key.get(3, (32, 0, None))[:2]
 
         # Build 128-bit word
         word = 0

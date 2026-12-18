@@ -3,7 +3,7 @@
 # Targets: make test, make test-generics, make sim, make lint, make clean
 # =============================================================================
 GHDL      ?= ghdl
-GHDL_STD  ?= --std=08
+GHDL_STD  ?= --std=08 -frelaxed
 BUILD_DIR := build
 RTL_FILES := $(shell grep -v '^\#' rtl/file_list.txt)
 TB_FILE   := sim/tb/tb_mahoraga.vhd

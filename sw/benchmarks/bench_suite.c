@@ -165,15 +165,6 @@ uint32_t bench_swar_pixel_blend(void) {
 uint32_t bench_swar_fir16(void) {
     uint32_t z = g_zero;
     uint32_t chk = 0x87654321U ^ z;
-#ifdef __MAHORAGA__
-    const uint32_t coeffs = (uint32_t)(uint8_t)17U | ((uint32_t)(uint8_t)(int8_t)-9 << 8U);
-    for (uint32_t i = 0U; i < 32U + z; i++) {
-        uint32_t s0 = ((i * 13U) & 0xFFU) ^ 0x80U;
-        uint32_t s1 = ((i * 29U) & 0xFFU) ^ 0x80U;
-        int32_t y = mhg_dot8(s0 | (s1 << 8U), coeffs) + 512;
-        chk = bench_mix32(chk, (uint32_t)y);
-    }
-#else
     for (uint32_t i = 0U; i < 32U + z; i++) {
         int16_t x0 = (int16_t)((i * 13U) & 0xFFU) - 64;
         int16_t x1 = (int16_t)((i * 29U) & 0xFFU) - 64;
@@ -181,7 +172,6 @@ uint32_t bench_swar_fir16(void) {
         int32_t y = (int32_t)x0 * (int32_t)c0 + (int32_t)x1 * (int32_t)c1;
         chk = bench_mix32(chk, (uint32_t)y);
     }
-#endif
     return chk;
 }
 

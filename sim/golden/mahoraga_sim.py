@@ -114,6 +114,8 @@ class MahoragaGoldenSim:
         self.link_reg = 0
         self.tbl_base = 0
         self.tbl_stride = 4
+        self.tbl_jump_pend = 0
+        self.tbl_idx = 0
         self.gcu_a = 0
         self.gcu_csr = 0
         self.gcu_redirect = 0
@@ -156,6 +158,15 @@ class MahoragaGoldenSim:
         self.rev_dst = []
         for b in range(8):
             self.rev_dst.append({v: k for k, v in BUS_DST_MAP[b].items()})
+
+        # Profiling counters for --profile
+        self.prof = {
+            "cycles": 0,
+            "bus": [0] * 8,
+            "fu": {"ALU0": 0, "ALU1": 0, "SHIFT_PERM": 0, "MUL_DIV": 0, "LSU0": 0, "LSU1": 0, "GCU": 0},
+            "rfw0": 0, "rfw1": 0, "bool_rf": 0, "rf_ind": 0, "repeat": 0,
+            "ops": {},
+        }
 
     def eval_guard(self, g: int) -> bool:
         if g == 0:
@@ -390,6 +401,39 @@ class MahoragaGoldenSim:
             f"MEMWE0={req0[1]} MEMA0={req0[3]:08X} MEMD0={req0[4]:08X} "
             f"MEMWE1={req1[1]} MEMA1={req1[3]:08X} MEMD1={req1[4]:08X}"
         )
+
+        # Update profiling counters
+        self.prof["cycles"] += 1
+        if bundle_val:
+            for b in range(8):
+                if (bus_active >> b) & 1:
+                    self.prof["bus"][b] += 1
+            if alu_t_we[0]:
+                self.prof["fu"]["ALU0"] += 1
+                self.prof["ops"][f"ALU:{alu_t_op[0]}"] = self.prof["ops"].get(f"ALU:{alu_t_op[0]}", 0) + 1
+            if alu_t_we[1]:
+                self.prof["fu"]["ALU1"] += 1
+                self.prof["ops"][f"ALU:{alu_t_op[1]}"] = self.prof["ops"].get(f"ALU:{alu_t_op[1]}", 0) + 1
+            if shf_t_we:
+                self.prof["fu"]["SHIFT_PERM"] += 1
+                self.prof["ops"][f"SHIFT:{shf_t_op}"] = self.prof["ops"].get(f"SHIFT:{shf_t_op}", 0) + 1
+            if mul_t_we:
+                self.prof["fu"]["MUL_DIV"] += 1
+                self.prof["ops"][f"MUL:{mul_t_op}"] = self.prof["ops"].get(f"MUL:{mul_t_op}", 0) + 1
+            if lsu_t_we[0]:
+                self.prof["fu"]["LSU0"] += 1
+                self.prof["ops"][f"LSU:{lsu_t_op[0]}"] = self.prof["ops"].get(f"LSU:{lsu_t_op[0]}", 0) + 1
+            if lsu_t_we[1]:
+                self.prof["fu"]["LSU1"] += 1
+                self.prof["ops"][f"LSU:{lsu_t_op[1]}"] = self.prof["ops"].get(f"LSU:{lsu_t_op[1]}", 0) + 1
+            if gcu_t_we:
+                self.prof["fu"]["GCU"] += 1
+                self.prof["ops"][f"GCU:{gcu_t_op}"] = self.prof["ops"].get(f"GCU:{gcu_t_op}", 0) + 1
+            if rfw_we: self.prof["rfw0"] += 1
+            if rfw1_we: self.prof["rfw1"] += 1
+            if b0_we or b1_we: self.prof["bool_rf"] += 1
+            if rfr[0][0] or rfr[1][0] or rfw[0]: self.prof["rf_ind"] += 1
+            if repeat != 0 or self.rep_act: self.prof["repeat"] += 1
 
         # 2. Clock Edge Updates
         # IMEM sync read
@@ -685,7 +729,11 @@ class MahoragaGoldenSim:
 
         trig_br = False
         redir_target = 0
-        if gcu_t_we:
+        if self.tbl_jump_pend:
+            self.tbl_jump_pend = 0
+            trig_br = True
+            redir_target = u32(self.tbl_base + (self.tbl_idx << self.tbl_stride))
+        elif gcu_t_we:
             if gcu_t_op == "JUMP":
                 trig_br, redir_target = True, gcu_t_b
             elif gcu_t_op == "CALL":
@@ -695,8 +743,8 @@ class MahoragaGoldenSim:
                 self.tbl_base = gcu_t_b
                 self.tbl_stride = self.gcu_a & 0xF
             elif gcu_t_op == "TBL_JUMP":
-                trig_br = True
-                redir_target = u32(self.tbl_base + (gcu_t_b << self.tbl_stride))
+                self.tbl_jump_pend = 1
+                self.tbl_idx = gcu_t_b
             elif gcu_t_op == "CSR_RD":
                 addr = gcu_t_b & 0x1F
                 if addr == 0x00:
@@ -768,13 +816,14 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Mahoraga v0 Golden Reference Simulator")
     ap.add_argument("imem_hex", type=Path, help="Input IMEM .hex file")
     ap.add_argument("--dmem", type=Path, default=None, help="Optional input DMEM .hex file")
-    ap.add_argument("-t", "--trace", type=Path, required=True, help="Output trace file")
+    ap.add_argument("-t", "--trace", type=Path, default=None, help="Output trace file")
     ap.add_argument("--max-cycles", type=int, default=2000, help="Max simulation cycles")
     ap.add_argument("--imem-depth", type=int, default=1024, help="IMEM depth in bundles")
+    ap.add_argument("--profile", action="store_true", help="Print bus/FU utilization heatmap")
     args = ap.parse_args()
 
     words = [int(line.strip(), 16) for line in args.imem_hex.read_text().splitlines() if line.strip()]
-    sim = MahoragaGoldenSim(words, imem_depth=args.imem_depth)
+    sim = MahoragaGoldenSim(words, imem_depth=max(args.imem_depth, len(words) + 16))
     if args.dmem and args.dmem.exists():
         dwords = [int(line.strip(), 16) for line in args.dmem.read_text().splitlines() if line.strip()]
         for idx, dw in enumerate(dwords):
@@ -784,11 +833,25 @@ def main() -> int:
     for cyc in range(args.max_cycles):
         if sim.halted:
             break
-        traces.append(sim.step(cyc))
+        tr = sim.step(cyc)
+        if args.trace is not None:
+            traces.append(tr)
 
-    args.trace.parent.mkdir(parents=True, exist_ok=True)
-    args.trace.write_text("\n".join(traces) + "\n")
-    print(f"[mahoraga_sim] Simulated {len(traces)} cycles (halted={sim.halted}) -> {args.trace}")
+    if args.trace is not None:
+        args.trace.parent.mkdir(parents=True, exist_ok=True)
+        args.trace.write_text("\n".join(traces) + "\n")
+    cyc_cnt = sim.prof["cycles"]
+    print(f"[mahoraga_sim] Simulated {cyc_cnt} cycles (halted={sim.halted}, dmem[0]=0x{sim.dmem[0]:08X})")
+    if args.profile and cyc_cnt > 0:
+        b_pct = [100.0 * x / cyc_cnt for x in sim.prof["bus"]]
+        avg_b = sum(sim.prof["bus"]) / cyc_cnt
+        print("  BUS % : " + " ".join(f"B{i}={p:4.1f}%" for i, p in enumerate(b_pct)) + f" | avg={avg_b:.2f}/8")
+        fu_str = " ".join(f"{k}={100.0*v/cyc_cnt:4.1f}%" for k, v in sim.prof["fu"].items())
+        print(f"  FU %  : {fu_str}")
+        print(f"  RF/CTL: RFW0={100.0*sim.prof['rfw0']/cyc_cnt:4.1f}% RFW1={100.0*sim.prof['rfw1']/cyc_cnt:4.1f}% "
+              f"BOOL={100.0*sim.prof['bool_rf']/cyc_cnt:4.1f}% RF_IND={sim.prof['rf_ind']} REPEAT={sim.prof['repeat']}")
+        top_ops = sorted(sim.prof["ops"].items(), key=lambda kv: -kv[1])[:10]
+        print("  TOP OP: " + ", ".join(f"{k}:{v}" for k, v in top_ops))
     return 0 if sim.halted else 1
 
 

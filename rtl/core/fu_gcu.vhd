@@ -74,6 +74,8 @@ architecture rtl of fu_gcu is
   signal link_reg        : xlen_t := (others => '0');
   signal tbl_base_reg    : xlen_t := (others => '0');
   signal tbl_stride_reg  : unsigned(3 downto 0) := to_unsigned(4, 4);
+  signal tbl_jump_pend   : std_logic := '0';
+  signal tbl_idx_reg     : xlen_t := (others => '0');
   signal rf_sink_en_reg  : std_logic := '0';
   signal rf_sink_idx_reg : rf_idx_t := (others => '0');
 
@@ -143,6 +145,8 @@ begin
         link_reg       <= (others => '0');
         tbl_base_reg    <= (others => '0');
         tbl_stride_reg  <= to_unsigned(4, 4);
+        tbl_jump_pend   <= '0';
+        tbl_idx_reg     <= (others => '0');
         rf_sink_en_reg  <= '0';
         rf_sink_idx_reg <= (others => '0');
         flags_reg      <= FLAGS_ZERO;
@@ -185,11 +189,20 @@ begin
 
         -- Default clear redirect pulse
         redir_pend_reg <= '0';
+        tbl_jump_pend  <= '0';
         v_trig_br      := false;
         v_target       := trig_b_i;
 
+        -- Stage 2 of registered TBL_JUMP (breaks RF->BUS6->shift+add->PC path)
+        if tbl_jump_pend = '1' then
+          v_target := std_logic_vector(
+            unsigned(tbl_base_reg) + shift_left(unsigned(tbl_idx_reg), to_integer(tbl_stride_reg))
+          );
+          redir_pend_reg <= '1';
+          redir_pc_reg   <= v_target;
+          v_trig_br      := true;
         -- GCU Trigger operations
-        if trig_we_i = '1' then
+        elsif trig_we_i = '1' then
           case trig_op_i is
             when GCU_OP_JUMP =>
               redir_pend_reg <= '1';
@@ -207,12 +220,8 @@ begin
               tbl_stride_reg <= unsigned(op_a_reg(3 downto 0));
 
             when GCU_OP_TBL_JUMP =>
-              v_target := std_logic_vector(
-                unsigned(tbl_base_reg) + shift_left(unsigned(trig_b_i), to_integer(tbl_stride_reg))
-              );
-              redir_pend_reg <= '1';
-              redir_pc_reg   <= v_target;
-              v_trig_br      := true;
+              tbl_jump_pend <= '1';
+              tbl_idx_reg   <= trig_b_i;
 
             when GCU_OP_CSR_RD =>
               v_csr_addr := to_integer(unsigned(trig_b_i(4 downto 0)));

@@ -65,6 +65,7 @@ fetch_loop:
     IMM(0x142) -> SHIFT0.TRIG_BEXT
     NOP
     SHIFT0.RES -> GCU0.TRIG_TBL_JUMP
+    NOP
 
 op_tbl:
     IMM(exec_load) -> GCU0.TRIG_JUMP    # 00: LOAD (0x03)

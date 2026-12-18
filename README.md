@@ -94,9 +94,10 @@ flowchart TB
 
 ## Size and Performance
 
-Verified across **9 workloads (7 families)** in lockstep simulation (`Mahoraga v0.5`), **Vivado 2024.1** OOC P&R (`xc7a100tcsg324-1`), and real **Nexys A7-100T** silicon (`v0.4` JTAG VIO @ **50.00 MHz**):
+Verified across **9 compute + 4 adaptation workloads** in GHDL lockstep simulation (`Mahoraga v0.5.1`), **Vivado 2024.1** OOC P&R (`xc7a100tcsg324-1`), and real **Nexys A7-100T** silicon (JTAG VIO @ **50.00 MHz**):
 
-- **Vivado 2024.1 Post-P&R (`Mahoraga v0.5` `mahoraga_core`):** **7,794 Slice LUTs** (`7,706` logic + **`88` LUTRAMs**), **1,520 FFs**, **4 `DSP48E1`**, **95.18 MHz** (`WNS = +0.020 ns`, **`3.24×`** over `v0.3`'s `29.36 MHz`), `0.102 W` total (`0.018 W` dynamic).
+- **Vivado 2024.1 Post-P&R (`Mahoraga v0.5.1` `mahoraga_core`):** **8,012 Slice LUTs** (`7,924` logic + **`88` LUTRAMs**), **1,554 FFs**, **4 `DSP48E1`**, **`102.50 MHz`** (`WNS = +0.120 ns`, **`3.49×`** over `v0.3`'s `29.36 MHz`), `0.103 W` total (`0.019 W` dynamic).
+- **Divine General Adaptation Arena (Nexys A7-100T @ 50.00 MHz, 4/4 PASS 1:1):** `proto_can_codec` = **122,742 cyc** (`0x1D23AD72`), `proto_manchester_hdlc` = **45,523 cyc** (`0xDEA6A4D1`), `proto_quad_wire_uart_spi` = **8,547 cyc** (`0x4C99E9B5`), and `emu_rv32i_guest` = **97,878 cyc** (`0xFB03B709`, **`CPI_emu = 53.33`** — beating `CV32A6` `57.91`, `VexRiscv` `68.26`, `PicoRV32` `204.55`, and `NEORV32` `247.00` in both `CPI_emu` and wall-clock µs, and beating `NaxRiscv OoO` in ADP!).
 - **OpenASIP `tcecc` Compiled-C (`v0.5`, 18/18 PASS):** `C + Intrinsics` achieves `bitmanip_wire` = **5,298 cyc** (`55.66 µs`, **3.71×** faster than `NaxRiscv` OoO), `swar_pixel_blend` = **1,383 cyc** (`14.53 µs`, **1.42×** faster than `NaxRiscv` OoO), `crypto_chacha` = **653 cyc** (`6.86 µs`), and beats **`CV32A6`** in both wall-clock µs and ADP on **9/9 workloads**.
 - **Nexys A7-100T Silicon (`v0.4` @ 50.00 MHz, 5/5 PASS):** `scalar_control` = **992 cyc** (`19.84 µs`), `bitmanip_wire` = **11,299 cyc** (`225.98 µs`), `swar_pixel_blend` = **2,322 cyc** (`46.44 µs`), `int8_gemm8x8` = **7,662 cyc** (`153.24 µs`), `fp32_matmul8x8` = **101,052 cyc** (`2,021.04 µs`).
 - **Cycle Speedup vs. Scalar RV32IM (`PicoRV32` / `NEORV32`):** **1.07×–1.60×** (`scalar_control`), **9.00×–15.54×** (`bitmanip_wire`), **8.46×–20.96×** (`swar_pixel_blend`), **2.50×–4.91×** (`crypto_chacha`), **2.23×–3.19×** (`fp32_matmul8x8` bit-bang IEEE-754). On `int8_gemm32x32`, Mahoraga beats `NEORV32`/`PicoRV32` by **4.77×–6.85×**, while `GEMMrv32`'s dedicated 8×8 systolic CFS wins by **2.17×**.
@@ -129,7 +130,7 @@ make clean          # Remove build artifacts
 ```
 
 ### Roadmap
-- **`v0` (Current):** Single-context TTA-SWAR core (`v0.4`: 2-stage `PEXT`, shared 4-DSP multiplier, iterative radix-2 divider, LUTRAM RF), 128-bit uncompressed bundles, GHDL lockstep, OpenASIP bridge, Nexys A7-100T silicon signoff.
+- **`v0` (Current):** Single-context TTA-SWAR core (`v0.5.1` @ `102.50 MHz`: native `BOOL_RF`, split `RF_A`/`RF_B` `4R/2W` LUTRAM, 2-stage `PEXT`, 2-stage 4-DSP multiplier, iterative radix-2 divider, TDP BRAM templates), 128-bit uncompressed bundles, GHDL lockstep, OpenASIP bridge, Nexys A7-100T silicon signoff.
 - **`v1`:** 1-cycle commit/squash stage + CSR context window (`0x40..0x5F`) for precise `LSU`/MMU page faults & compressed bundles.
 - **`v2–v3`:** Hardware MMU (`FU_MMU_EN`), `FU_AMO_EN`, and Linux/Buildroot bring-up (`sw/os/`).
 

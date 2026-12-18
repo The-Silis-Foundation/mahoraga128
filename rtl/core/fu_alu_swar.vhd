@@ -91,10 +91,10 @@ architecture rtl of fu_alu_swar is
 
       when ALU_OP_ADD_SAT =>
         sum_s := sa + sb;
-        if sum_s > resize(MAX_S, W+1) then
+        if sum_s(W) = '0' and sum_s(W-1) = '1' then
           res_v := std_logic_vector(MAX_S);
           carry := '1';
-        elsif sum_s < resize(MIN_S, W+1) then
+        elsif sum_s(W) = '1' and sum_s(W-1) = '0' then
           res_v := std_logic_vector(MIN_S);
           carry := '1';
         else
@@ -103,10 +103,10 @@ architecture rtl of fu_alu_swar is
 
       when ALU_OP_SUB_SAT =>
         diff_s := sa - sb;
-        if diff_s > resize(MAX_S, W+1) then
+        if diff_s(W) = '0' and diff_s(W-1) = '1' then
           res_v := std_logic_vector(MAX_S);
           carry := '1';
-        elsif diff_s < resize(MIN_S, W+1) then
+        elsif diff_s(W) = '1' and diff_s(W-1) = '0' then
           res_v := std_logic_vector(MIN_S);
           carry := '1';
         else

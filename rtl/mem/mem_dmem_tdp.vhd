@@ -2,7 +2,7 @@
 -- =============================================================================
 -- Mahoraga v0 - Default Unified True Dual-Port (TDP) Data RAM
 -- Byte-addressable, read-first on R+W, LSU0 priority on W+W + wcoll_o pulse
--- 100% Vendor-Independent VHDL-2008
+-- Textbook two-process TDP BRAM template (100% Vendor-Independent VHDL-2008)
 -- =============================================================================
 library ieee;
 use ieee.std_logic_1164.all;
@@ -26,6 +26,7 @@ end entity mem_dmem_tdp;
 architecture rtl of mem_dmem_tdp is
   constant DEPTH     : natural := 2 ** G_ADDR_W;
   constant WORD_SHFT : natural := 2 + (XLEN/64); -- 2 for XLEN=32, 3 for XLEN=64
+  constant N_BYTES   : natural := XLEN / 8;
   type ram_t is array (0 to DEPTH-1) of xlen_t;
 
   impure function init_ram(fname : string) return ram_t is
@@ -53,78 +54,90 @@ architecture rtl of mem_dmem_tdp is
     return ram_v;
   end function;
 
-  signal ram       : ram_t := init_ram(G_INIT_FILE);
-  signal rdata_reg : xlen_arr_t(0 to N_LSU-1) := (others => (others => '0'));
+  shared variable ram : ram_t := init_ram(G_INIT_FILE);
+
+  signal addr_a    : std_logic_vector(G_ADDR_W-1 downto 0);
+  signal addr_b    : std_logic_vector(G_ADDR_W-1 downto 0);
+  signal we_a      : std_logic_vector(N_BYTES-1 downto 0);
+  signal we_b_raw  : std_logic_vector(N_BYTES-1 downto 0);
+  signal we_b_eff  : std_logic_vector(N_BYTES-1 downto 0);
+  signal same_wr   : std_logic;
+  signal rdata_a   : xlen_t := (others => '0');
+  signal rdata_b   : xlen_t := (others => '0');
   signal wcoll_reg : std_logic := '0';
 begin
 
   wcoll_o <= wcoll_reg;
 
-  gen_rsp : for p in 0 to N_LSU-1 generate
-    rsp_o(p).rdata <= rdata_reg(p);
-    rsp_o(p).ready <= '1';
-    rsp_o(p).err   <= '0';
-  end generate gen_rsp;
+  addr_a <= req_i(0).addr(G_ADDR_W+WORD_SHFT-1 downto WORD_SHFT);
+  we_a   <= req_i(0).wstrb when (req_i(0).en = '1' and req_i(0).we = '1') else (others => '0');
 
+  rsp_o(0).rdata <= rdata_a;
+  rsp_o(0).ready <= '1';
+  rsp_o(0).err   <= '0';
+
+  gen_port_b_sig : if N_LSU > 1 generate
+    addr_b   <= req_i(1).addr(G_ADDR_W+WORD_SHFT-1 downto WORD_SHFT);
+    we_b_raw <= req_i(1).wstrb when (req_i(1).en = '1' and req_i(1).we = '1') else (others => '0');
+    same_wr  <= '1' when (req_i(0).en = '1' and req_i(0).we = '1' and
+                          req_i(1).en = '1' and req_i(1).we = '1' and
+                          addr_a = addr_b) else '0';
+    we_b_eff <= (others => '0') when same_wr = '1' else we_b_raw;
+
+    rsp_o(1).rdata <= rdata_b;
+    rsp_o(1).ready <= '1';
+    rsp_o(1).err   <= '0';
+  end generate gen_port_b_sig;
+
+  gen_no_port_b_sig : if N_LSU = 1 generate
+    addr_b   <= (others => '0');
+    we_b_raw <= (others => '0');
+    same_wr  <= '0';
+    we_b_eff <= (others => '0');
+  end generate gen_no_port_b_sig;
+
+  -- Collision flag register (outside RAM processes for clean TDP BRAM inference)
   process (clk_i)
-    variable v_idx0  : natural;
-    variable v_idx1  : natural;
-    variable v_word  : xlen_t;
-    variable v_same  : boolean;
-    variable v_we0   : boolean;
-    variable v_we1   : boolean;
   begin
     if rising_edge(clk_i) then
-      wcoll_reg <= '0';
+      wcoll_reg <= same_wr;
+    end if;
+  end process;
 
-      v_idx0 := to_integer(unsigned(req_i(0).addr(G_ADDR_W+WORD_SHFT-1 downto WORD_SHFT)));
-      v_we0  := (req_i(0).en = '1') and (req_i(0).we = '1');
-
-      if N_LSU > 1 then
-        v_idx1 := to_integer(unsigned(req_i(1).addr(G_ADDR_W+WORD_SHFT-1 downto WORD_SHFT)));
-        v_we1  := (req_i(1).en = '1') and (req_i(1).we = '1');
-        v_same := (v_idx0 = v_idx1);
-      else
-        v_idx1 := 0;
-        v_we1  := false;
-        v_same := false;
-      end if;
-
-      -- Deterministic read-first: capture old memory contents before writes
+  -- Port A (LSU0): read-first synchronous TDP port with byte-write enables
+  process (clk_i)
+    variable idx_a : natural range 0 to DEPTH-1;
+  begin
+    if rising_edge(clk_i) then
       if req_i(0).en = '1' then
-        rdata_reg(0) <= ram(v_idx0);
-      end if;
-      if N_LSU > 1 and req_i(1).en = '1' then
-        rdata_reg(1) <= ram(v_idx1);
-      end if;
-
-      -- Port 1 write (suppressed if colliding with Port 0 write)
-      if N_LSU > 1 and v_we1 then
-        if v_we0 and v_same then
-          -- LSU0 wins deterministically; assert 1-cycle wcoll_o pulse
-          wcoll_reg <= '1';
-        else
-          v_word := ram(v_idx1);
-          for b in 0 to (XLEN/8)-1 loop
-            if req_i(1).wstrb(b) = '1' then
-              v_word((b+1)*8-1 downto b*8) := req_i(1).wdata((b+1)*8-1 downto b*8);
-            end if;
-          end loop;
-          ram(v_idx1) <= v_word;
-        end if;
-      end if;
-
-      -- Port 0 write (always wins)
-      if v_we0 then
-        v_word := ram(v_idx0);
-        for b in 0 to (XLEN/8)-1 loop
-          if req_i(0).wstrb(b) = '1' then
-            v_word((b+1)*8-1 downto b*8) := req_i(0).wdata((b+1)*8-1 downto b*8);
+        idx_a   := to_integer(unsigned(addr_a));
+        rdata_a <= ram(idx_a);
+        for b in 0 to N_BYTES-1 loop
+          if we_a(b) = '1' then
+            ram(idx_a)((b+1)*8-1 downto b*8) := req_i(0).wdata((b+1)*8-1 downto b*8);
           end if;
         end loop;
-        ram(v_idx0) <= v_word;
       end if;
     end if;
   end process;
+
+  -- Port B (LSU1): read-first synchronous TDP port with collision-masked byte-write enables
+  gen_port_b : if N_LSU > 1 generate
+    process (clk_i)
+      variable idx_b : natural range 0 to DEPTH-1;
+    begin
+      if rising_edge(clk_i) then
+        if req_i(1).en = '1' then
+          idx_b   := to_integer(unsigned(addr_b));
+          rdata_b <= ram(idx_b);
+          for b in 0 to N_BYTES-1 loop
+            if we_b_eff(b) = '1' then
+              ram(idx_b)((b+1)*8-1 downto b*8) := req_i(1).wdata((b+1)*8-1 downto b*8);
+            end if;
+          end loop;
+        end if;
+      end if;
+    end process;
+  end generate gen_port_b;
 
 end architecture rtl;

@@ -75,6 +75,7 @@ start:
     IMM(4) -> GCU0.A
     IMM(tbl_slot0) -> GCU0.TRIG_TBL_BASE
     IMM(1) -> GCU0.TRIG_TBL_JUMP
+    NOP
 
 tbl_slot0:
     IMM(0xBAD00000) -> r10
