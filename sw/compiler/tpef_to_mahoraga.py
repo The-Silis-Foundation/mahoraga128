@@ -978,34 +978,86 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
             return port.split(".", 1)[0].upper()
         return None
 
-    def _can_merge_pair(idx: int, b0, b1, prev_opt) -> bool:
+    def _is_num_imm(src: str) -> Optional[int]:
+        if src.startswith("IMM(") and src.endswith(")"):
+            try:
+                return int(src[4:-1], 0)
+            except ValueError:
+                return None
+        return None
+
+    def _update_const_regs(const_regs: Dict[str, int], b_moves) -> None:
+        """Update provably live numeric constants held in GPRs after executing a bundle."""
+        writes = {m[2] for m in b_moves if re.match(r"^r\d+$", m[2], re.IGNORECASE)}
+        for rn in writes:
+            const_regs.pop(rn, None)
+        for g_s, ms, md, _ in b_moves:
+            if g_s == "" and re.match(r"^r\d+$", md, re.IGNORECASE):
+                iv = _is_num_imm(ms)
+                if iv is not None:
+                    const_regs[md] = iv
+
+    # Global unused-register constant hoisting pool (balanced across RF_A and RF_B).
+    # Safe only when RF_IND is not used anywhere in the program; registers chosen here
+    # never appear anywhere in all_bundles, so no branch/call/loop can ever clobber them.
+    uses_rf_ind = any(
+        "RF_IND" in m[2] or "[ind]" in m[1].lower() or "[ind]" in m[2].lower()
+        for _, _, b_mvs, _, _ in all_bundles for m in b_mvs
+    )
+    used_gprs: Set[int] = set()
+    imm_freq: Dict[int, int] = {}
+    for _, _, b_mvs, _, _ in all_bundles:
+        for _, ms, md, _ in b_mvs:
+            for tok in (ms, md):
+                m_r = re.match(r"^r(\d+)$", tok, re.IGNORECASE)
+                if m_r:
+                    used_gprs.add(int(m_r.group(1)))
+            iv = _is_num_imm(ms)
+            if iv is not None:
+                imm_freq[iv] = imm_freq.get(iv, 0) + 1
+    hoist_pool_a = [f"r{r}" for r in range(1, 28) if r not in used_gprs]
+    hoist_pool_b = [f"r{r}" for r in range(32, 52) if r not in used_gprs]
+    # Interleave RF_A and RF_B to balance RFR0/RFR1 vs RFR2/RFR3 read ports and RFW0 vs RFW1
+    hoist_pool: List[str] = []
+    for pa, pb in zip(hoist_pool_a, hoist_pool_b):
+        hoist_pool.extend([pa, pb])
+    hoist_pool.extend(hoist_pool_a[len(hoist_pool_b):] + hoist_pool_b[len(hoist_pool_a):])
+    # Map hot constants (freq >= 3) -> candidate unused reg; emit prologue ONLY for used ones!
+    hoist_cand: Dict[int, str] = {}
+    hoist_used: Dict[int, str] = {}
+    if not uses_rf_ind and hoist_pool:
+        hot_vals = [v for v, c in sorted(imm_freq.items(), key=lambda kv: (-kv[1], kv[0])) if c >= 3]
+        for v, rn in zip(hot_vals, hoist_pool[:8]):
+            hoist_cand[v] = rn
+
+    def _try_merge_pair(idx: int, b0, b1, prev_opt, const_regs: Dict[str, int]):
         _, lane0, bm0, h0, _ = b0
         _, lane1, bm1, h1, _ = b1
         if h0 or h1 or not bm0 or not bm1:
-            return False
+            return None
         if is_tgt_bundle(b1):
-            return False
+            return None
         if prev_opt and any(
             "GCU0.TRIG_JUMP" in m[2] or "GCU0.TRIG_CALL" in m[2] or "GCU0.TRIG_TBL_JUMP" in m[2]
             for m in prev_opt[-1][2]
         ):
-            return False
+            return None
         if any("GCU0.TRIG_" in m[2] for m in bm0):
-            return False
+            return None
         if any("GCU0.TRIG_" in m[2] for m in bm1):
-            return False
+            return None
         # Never merge if b0 contains a conditional guard that could depend on an earlier cycle
         if any(m[0] in ("Z?", "NZ?", "ANY?") for m in bm0):
-            return False
+            return None
         # Never merge across two LSU memory operations in different cycles (preserves store/load order)
         if (any(m[2].startswith("LSU") and ".TRIG_" in m[2] for m in bm0)
                 and any(m[2].startswith("LSU") and ".TRIG_" in m[2] for m in bm1)):
-            return False
+            return None
         # Never merge a bundle with a store trigger and a bundle reading/writing memory-dependent regs
         if any(m[2].startswith("LSU") and "TRIG_ST_" in m[2] for m in bm0) and any(m[2].startswith("LSU") for m in bm1):
-            return False
+            return None
         if any(m[2].startswith("LSU") and "TRIG_ST_" in m[2] for m in bm1) and any(m[2].startswith("LSU") for m in bm0):
-            return False
+            return None
         # Never pull a b0 or b1 trigger closer to a downstream reader expecting latency `lat_x`
         lat_map_c = {"ALU0": 2, "ALU1": 2, "SHIFT0": 2, "MUL0": 3, "LSU0": 3, "LSU1": 3, "GCU0": 2}
         for b_mvs in (bm0, bm1):
@@ -1014,17 +1066,17 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                 lat_x = 3 if any(m[2] == "SHIFT0.TRIG_PEXT" for m in b_mvs) and fx == "SHIFT0" else lat_map_c.get(fx, 2)
                 for ri in range(idx + 2, min(len(all_bundles), idx + 1 + lat_x)):
                     if any(m[1].startswith(f"{fx}.") and (".RES" in m[1] or ".RDATA" in m[1] or ".CSR" in m[1]) for m in all_bundles[ri][2]):
-                        return False
+                        return None
         if any(m[2].startswith("MUL0.TRIG_DIV") or m[2].startswith("MUL0.TRIG_REM") for m in bm0):
-            return False
+            return None
         if any(m[2].startswith("MUL0.TRIG_DIV") or m[2].startswith("MUL0.TRIG_REM") for m in bm1):
-            return False
+            return None
         if any(m[2] == "RF_IND" for m in bm0):
-            return False
+            return None
         if not (lane0 == lane1 or lane0 == "1X32" or lane1 == "1X32"):
-            return False
+            return None
         if not safe_to_shrink(all_bundles, idx, 1):
-            return False
+            return None
 
         w0 = {m[2] for m in bm0}
         w1 = {m[2] for m in bm1}
@@ -1032,26 +1084,26 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
         r1 = {m[1] for m in bm1}
         # Never merge across RAW / WAW / WAR on any register or FU operand port
         if (w0 & r1) or (w0 & w1) or (r0 & w1):
-            return False
+            return None
         # Never merge if b0 writes a guard used by b1
         g1_b0 = any(m[0] in ("B0?", "NB0?") for m in bm1)
         g1_b1 = any(m[0] in ("B1?", "NB1?") for m in bm1)
         if ("B0" in w0 and g1_b0) or ("B1" in w0 and g1_b1):
-            return False
+            return None
         # Never merge if b0 triggers FU X and b1 reads X.RES/RDATA or writes X's operand or triggers X
         trig_fu0 = {_fu_of(m[2]) for m in bm0 if ".TRIG_" in m[2]} - {None}
         trig_fu1 = {_fu_of(m[2]) for m in bm1 if ".TRIG_" in m[2]} - {None}
         if trig_fu0 & trig_fu1:
-            return False
+            return None
         for fx in trig_fu0:
             if any(m[1].startswith(f"{fx}.") for m in bm1):
-                return False
+                return None
             if any(m[2].startswith(f"{fx}.") for m in bm1):
-                return False
+                return None
         # Never merge if b0 reads X.RES/RDATA/CSR and b1 triggers X
         read_fu0 = {_fu_of(m[1]) for m in bm0 if (".RES" in m[1] or ".RDATA" in m[1] or ".CSR" in m[1])} - {None}
         if read_fu0 & trig_fu1:
-            return False
+            return None
         # Pulling b1's FU.RES/RDATA read 1 cycle earlier must not violate an in-flight trigger
         # Check against `prev_opt` (the actual post-merge indices emitted so far in this pass!).
         read_fu1 = {_fu_of(m[1]) for m in bm1 if (".RES" in m[1] or ".RDATA" in m[1] or ".CSR" in m[1])} - {None}
@@ -1064,36 +1116,89 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                     if pfx in read_fu1 and ".TRIG_" in md:
                         lat = 3 if md == "SHIFT0.TRIG_PEXT" else lat_map_b[pfx]
                         if cur_pos < ti + lat:
-                            return False
+                            return None
         # Check physical ALU0/ALU1 flag update hazard: don't merge ALU trigger into bundle guarded on Z/NZ/ANY
         if any(m[2].startswith("ALU") and ".TRIG_" in m[2] for m in bm0):
             if any(m[0] in ("Z?", "NZ?", "ANY?") for m in bm1):
-                return False
-        # Verify physical bus/IMM/FMT/RF-port legality
+                return None
+        # Verify physical bus/IMM/FMT/RF-port legality directly first
         merged_moves = bm0 + bm1
-        if not can_pack_bundle([(m[0], m[1], m[2]) for m in merged_moves]):
-            return False
-        return True
+        if can_pack_bundle([(m[0], m[1], m[2]) for m in merged_moves]):
+            return merged_moves
+        # Constant-reuse IMM-split elimination: if two distinct numeric IMMs collide,
+        # substitute one with a provably live register (or a hoisted unused GPR).
+        all_w = w0 | w1
+        imms_set = {m[1] for m in merged_moves if m[1].startswith("IMM(")}
+        if len(imms_set) > 1:
+            # 1. Prefer already-live basic-block constant regs (0 prologue cost)
+            val_to_regs: Dict[int, List[str]] = {}
+            for rn, rv in const_regs.items():
+                if rn not in all_w:
+                    val_to_regs.setdefault(rv, []).append(rn)
+            for im_s in sorted(imms_set):
+                iv = _is_num_imm(im_s)
+                if iv is None or iv not in val_to_regs:
+                    continue
+                for rn in val_to_regs[iv]:
+                    cand = [(m[0], rn if m[1] == im_s else m[1], m[2], m[3]) for m in merged_moves]
+                    if any(c[1] == c[2] for c in cand):
+                        continue
+                    if can_pack_bundle([(c[0], c[1], c[2]) for c in cand]):
+                        return cand
+            # 2. Fall back to global hoisted unused GPRs (prefer already-used hoisted constants first)
+            if hoist_cand:
+                ordered_imms = sorted(
+                    imms_set,
+                    key=lambda s: (0 if _is_num_imm(s) in hoist_used else 1, -imm_freq.get(_is_num_imm(s) or 0, 0)),
+                )
+                for im_s in ordered_imms:
+                    iv = _is_num_imm(im_s)
+                    if iv is None or iv not in hoist_cand:
+                        continue
+                    rn = hoist_cand[iv]
+                    cand = [(m[0], rn if m[1] == im_s else m[1], m[2], m[3]) for m in merged_moves]
+                    if can_pack_bundle([(c[0], c[1], c[2]) for c in cand]):
+                        hoist_used[iv] = rn
+                        return cand
+        return None
 
     changed = True
     while changed:
         changed = False
         opt_b: List[Tuple[List[str], str, List[Tuple[str, str, str, Optional[str]]], bool, Set[int]]] = []
+        const_regs: Dict[str, int] = {}
         i = 0
         while i < len(all_bundles):
             b = all_bundles[i]
-            if i + 1 < len(all_bundles) and _can_merge_pair(i, b, all_bundles[i + 1], opt_b):
-                b1 = all_bundles[i + 1]
-                _, lane0, bm0, _, oids0 = b
-                _, lane1, bm1, _, oids1 = b1
-                merged_lane = lane1 if lane0 == "1X32" else lane0
-                opt_b.append((b[0], merged_lane, bm0 + bm1, False, oids0 | oids1))
-                i += 2
-                changed = True
-                continue
+            if is_tgt_bundle(b):
+                const_regs.clear()
+            if i + 1 < len(all_bundles):
+                merged = _try_merge_pair(i, b, all_bundles[i + 1], opt_b, const_regs)
+                if merged is not None:
+                    b1 = all_bundles[i + 1]
+                    _, lane0, _, _, oids0 = b
+                    _, lane1, _, _, oids1 = b1
+                    merged_lane = lane1 if lane0 == "1X32" else lane0
+                    opt_b.append((b[0], merged_lane, merged, False, oids0 | oids1))
+                    _update_const_regs(const_regs, merged)
+                    i += 2
+                    changed = True
+                    continue
             opt_b.append(b)
+            if any("GCU0.TRIG_JUMP" in m[2] or "GCU0.TRIG_CALL" in m[2] or "GCU0.TRIG_TBL_JUMP" in m[2] for m in b[2]):
+                const_regs.clear()
+            else:
+                _update_const_regs(const_regs, b[2])
             i += 1
         all_bundles = opt_b
+
+    # Prepend program-entry prologue bundles for any hoisted constants actually substituted.
+    # Preserves all branch/call targets since original bundle labels stay on their bundles.
+    if hoist_used:
+        prologue: List[Tuple[List[str], str, List[Tuple[str, str, str, Optional[str]]], bool, Set[int]]] = []
+        for iv, rn in sorted(hoist_used.items(), key=lambda kv: int(kv[1][1:])):
+            prologue.append(([], "1X32", [("", f"IMM({iv})", rn, None)], False, set()))
+        all_bundles = prologue + all_bundles
 
     # Rebuild orig_to_new_idx after bundle optimizations
     orig_to_new_idx = {}

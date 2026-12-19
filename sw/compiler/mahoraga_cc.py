@@ -144,7 +144,7 @@ def main() -> int:
         "-a", str(adf_path),
         *(["-D__MAHORAGA__=1"] if args.intrinsics else []),
         "-I", str(SCRIPT_DIR),
-        *(["-O3"] if args.O3 else ["-O2"]),
+        *(["-O3", "--unroll-threshold=600"] if args.O3 else ["-O2"]),
         *[str(Path(s)) for s in args.compile],
         "-o", str(tpef_path),
     ]
