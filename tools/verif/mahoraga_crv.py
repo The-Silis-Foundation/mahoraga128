@@ -162,6 +162,7 @@ def _run_lockstep(
     stall_stress: bool = False,
     stall_seed: int = 0xACE1,
     expect_dmem0: int | None = None,
+    alu_lat: int = 2,
 ) -> Tuple[bool, int, str]:
     rtl_trace = BUILD_DIR / f"{name}_rtl.txt"
     gld_trace = BUILD_DIR / f"{name}_gld.txt"
@@ -172,6 +173,7 @@ def _run_lockstep(
         f"-gG_IMEM_FILE={hex_path}",
         f"-gG_TRACE_FILE={rtl_trace}",
         f"-gG_MAX_CYCLES={max_cycles}",
+        f"-gG_ALU_LATENCY={alu_lat}",
     ]
     if stall_stress:
         cmd.extend(["-gG_STALL_STRESS=true", f"-gG_STALL_SEED={stall_seed}"])
@@ -182,6 +184,7 @@ def _run_lockstep(
     sim_cmd = [
         sys.executable, str(ROOT / "sim/golden/mahoraga_sim.py"),
         str(hex_path), "-t", str(gld_trace), "--max-cycles", str(max_cycles),
+        "--alu-lat", str(alu_lat),
     ]
     sres = _run(sim_cmd, check=False)
     if sres.returncode != 0:
@@ -502,6 +505,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Mahoraga UVM-style CRV & directed verification suite")
     ap.add_argument("--seeds", type=int, default=20, help="Number of CRV bundle fuzzer seeds")
     ap.add_argument("--blocks", type=int, default=44, help="Blocks per CRV seed")
+    ap.add_argument("--alu-lat", type=int, choices=[1, 2], default=2, help="ALU_SWAR pipeline latency (1 or 2 cycles)")
     args = ap.parse_args()
 
     cov: Dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
@@ -518,6 +522,7 @@ def main() -> int:
         ok, n_cyc, msg = _run_lockstep(
             name, hex_path, max_cycles=max_cycles,
             stall_stress=stall_stress, stall_seed=stall_seed, expect_dmem0=expect_dmem0,
+            alu_lat=args.alu_lat,
         )
         _parse_stall_coverage(BUILD_DIR / f"{name}_rtl.txt", cov)
         total_bundles_checked += n_cyc

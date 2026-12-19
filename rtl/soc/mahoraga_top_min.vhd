@@ -17,7 +17,8 @@ entity mahoraga_top_min is
     DMEM_INIT_FILE : string  := "";
     G_FU_DIV_EN      : boolean := FU_DIV_EN;
     G_RF_INDIRECT_EN : boolean := RF_INDIRECT_EN;
-    G_SWAR_NIBBLE_EN : boolean := SWAR_NIBBLE_EN
+    G_SWAR_NIBBLE_EN : boolean := SWAR_NIBBLE_EN;
+    G_ALU_LATENCY    : integer range 1 to 2 := 2
   );
   port (
     clk_i       : in  std_logic;
@@ -95,7 +96,8 @@ begin
     generic map (
       G_FU_DIV_EN      => G_FU_DIV_EN,
       G_RF_INDIRECT_EN => G_RF_INDIRECT_EN,
-      G_SWAR_NIBBLE_EN => G_SWAR_NIBBLE_EN
+      G_SWAR_NIBBLE_EN => G_SWAR_NIBBLE_EN,
+      G_ALU_LATENCY    => G_ALU_LATENCY
     )
     port map (
       clk_i       => clk_i,

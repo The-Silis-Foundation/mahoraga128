@@ -585,7 +585,7 @@ def pack_cycle_moves(
     return bundles
 
 
-def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[Path] = None, out_pc_map: Optional[Path] = None) -> None:
+def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[Path] = None, out_pc_map: Optional[Path] = None, alu_lat: int = 2) -> None:
     disasm = run_openasip_tool("tcedisasm", ["-s", str(adf_path), str(tpef_path)])
     instructions, label_to_idx, dmem_bytes = parse_tcedisasm_sections(disasm)
     instructions = reorder_delay_slots(instructions, label_to_idx)
@@ -626,7 +626,7 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                     pass
         return None
 
-    fu_lat = {"ALU0": 2, "ALU1": 2, "SHIFT0": 2, "MUL0": 3, "LSU0": 3, "LSU1": 3}
+    fu_lat = {"ALU0": alu_lat, "ALU1": alu_lat, "SHIFT0": 2, "MUL0": 3, "LSU0": 3, "LSU1": 3}
     fu_save_pool = ["r57", "r56", "r63", "r62", "r61", "r60", "r59"]
     hazard_edges: List[Tuple[int, str, int]] = []
     normal_producers: Dict[Tuple[int, str], Set[int]] = {}
@@ -947,7 +947,7 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
 
     def safe_to_shrink(bundles_list: List[Tuple], del_start: int, del_count: int) -> bool:
         """True if deleting del_count bundles at del_start does not violate any FU latency."""
-        lat_map = {"ALU0": 2, "ALU1": 2, "SHIFT0": 2, "MUL0": 3, "LSU0": 3, "LSU1": 3, "GCU0": 2}
+        lat_map = {"ALU0": alu_lat, "ALU1": alu_lat, "SHIFT0": 2, "MUL0": 3, "LSU0": 3, "LSU1": 3, "GCU0": 2}
         # Check triggers in [del_start - 3, del_start - 1]
         for ti in range(max(0, del_start - 3), del_start):
             for _, _, md, _ in bundles_list[ti][2]:
@@ -1059,7 +1059,7 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
         if any(m[2].startswith("LSU") and "TRIG_ST_" in m[2] for m in bm1) and any(m[2].startswith("LSU") for m in bm0):
             return None
         # Never pull a b0 or b1 trigger closer to a downstream reader expecting latency `lat_x`
-        lat_map_c = {"ALU0": 2, "ALU1": 2, "SHIFT0": 2, "MUL0": 3, "LSU0": 3, "LSU1": 3, "GCU0": 2}
+        lat_map_c = {"ALU0": alu_lat, "ALU1": alu_lat, "SHIFT0": 2, "MUL0": 3, "LSU0": 3, "LSU1": 3, "GCU0": 2}
         for b_mvs in (bm0, bm1):
             t_fus = {_fu_of(m[2]) for m in b_mvs if ".TRIG_" in m[2]} - {None}
             for fx in t_fus:
@@ -1108,7 +1108,7 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
         # Check against `prev_opt` (the actual post-merge indices emitted so far in this pass!).
         read_fu1 = {_fu_of(m[1]) for m in bm1 if (".RES" in m[1] or ".RDATA" in m[1] or ".CSR" in m[1])} - {None}
         if read_fu1:
-            lat_map_b = {"ALU0": 2, "ALU1": 2, "SHIFT0": 2, "MUL0": 3, "LSU0": 3, "LSU1": 3, "GCU0": 2}
+            lat_map_b = {"ALU0": alu_lat, "ALU1": alu_lat, "SHIFT0": 2, "MUL0": 3, "LSU0": 3, "LSU1": 3, "GCU0": 2}
             cur_pos = len(prev_opt)
             for ti in range(max(0, cur_pos - 3), cur_pos):
                 for _, _, md, _ in prev_opt[ti][2]:
@@ -1298,7 +1298,11 @@ def main() -> int:
     ap.add_argument("--archfile", type=Path, default=None, help="Optional arch_resolved.json to validate FU/op constraints")
     args = ap.parse_args()
 
-    lower_tpef(args.tpef, args.adf, args.output, args.dmem, args.pc_map)
+    alu_lat = 2
+    if args.archfile is not None:
+        _ac = json.loads(args.archfile.read_text())
+        alu_lat = int(_ac.get("alu_latency", _ac.get("G_ALU_LATENCY", 2)))
+    lower_tpef(args.tpef, args.adf, args.output, args.dmem, args.pc_map, alu_lat=alu_lat)
     if args.archfile is not None:
         validate_arch_on_s(args.output, args.archfile)
     return 0

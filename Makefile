@@ -60,7 +60,7 @@ test-generics: lint
 	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) -gG_SWAR_NIBBLE_EN=true mahoraga_top_min
 	@echo "=== [5/6] INT_IMEM_EN=false, INT_DMEM_EN=false ==="
 	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) -gINT_IMEM_EN=false -gINT_DMEM_EN=false mahoraga_top_min
-	@echo "=== [6/6] XLEN=64 ==="
+	@echo "=== [6/7] XLEN=64 ==="
 	mkdir -p $(BUILD_DIR)/gen64
 	sed 's/constant XLEN[[:space:]]*:[[:space:]]*natural[[:space:]]*:=[[:space:]]*32;/constant XLEN : natural := 64;/' rtl/core/mahoraga_pkg.vhd > $(BUILD_DIR)/gen64/mahoraga_pkg.vhd
 	$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 $(BUILD_DIR)/gen64/mahoraga_pkg.vhd
@@ -68,7 +68,9 @@ test-generics: lint
 		$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 $$f || exit 1; \
 	done
 	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 mahoraga_top_min
-	@echo "=== ALL 6 GENERIC CONFIGURATIONS COMPILED & ELABORATED CLEANLY ==="
+	@echo "=== [7/7] G_ALU_LATENCY=1 ==="
+	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) -gG_ALU_LATENCY=1 mahoraga_top_min
+	@echo "=== ALL 7 GENERIC CONFIGURATIONS COMPILED & ELABORATED CLEANLY ==="
 
 compiler-gen:
 	python3 sw/compiler/idf_compiler_maker.py --gen-only

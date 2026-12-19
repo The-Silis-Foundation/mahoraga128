@@ -16,7 +16,8 @@ entity tb_mahoraga is
     G_MAX_CYCLES   : natural := 2000;
     G_IMEM_ADDR_W  : natural := 10;
     G_STALL_STRESS : boolean := false;
-    G_STALL_SEED   : natural := 16#ACE1#
+    G_STALL_SEED   : natural := 16#ACE1#;
+    G_ALU_LATENCY  : integer range 1 to 2 := 2
   );
 end entity tb_mahoraga;
 
@@ -64,7 +65,8 @@ begin
         IMEM_ADDR_W    => G_IMEM_ADDR_W,
         DMEM_ADDR_W    => 12,
         IMEM_INIT_FILE => G_IMEM_FILE,
-        DMEM_INIT_FILE => G_DMEM_FILE
+        DMEM_INIT_FILE => G_DMEM_FILE,
+        G_ALU_LATENCY  => G_ALU_LATENCY
       )
       port map (
         clk_i       => clk,
@@ -153,8 +155,9 @@ begin
       generic map (
         INT_IMEM_EN => false,
         INT_DMEM_EN => false,
-        IMEM_ADDR_W => G_IMEM_ADDR_W,
-        DMEM_ADDR_W => 12
+        IMEM_ADDR_W   => G_IMEM_ADDR_W,
+        DMEM_ADDR_W   => 12,
+        G_ALU_LATENCY => G_ALU_LATENCY
       )
       port map (
         clk_i       => clk,

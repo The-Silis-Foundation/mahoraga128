@@ -35,6 +35,7 @@ DEFAULT_ARCH: Dict[str, Any] = {
     "rf_a_size": 32,
     "rf_b_size": 32,
     "bool_rf_size": 2,
+    "alu_latency": 2,
 }
 
 # Hard encoding ceiling of Mahoraga v0.5.1 fixed 128-bit instruction bundle:
@@ -55,7 +56,8 @@ def format_vhdl_generics(cfg: Dict[str, Any]) -> str:
         f"--   N_MUL_DIV    => {cfg['mul_count']}",
         "generic map (",
         f"  G_FU_DIV_EN      => {div_b},",
-        f"  G_RF_INDIRECT_EN => {ind_b}",
+        f"  G_RF_INDIRECT_EN => {ind_b},",
+        f"  G_ALU_LATENCY    => {cfg.get('alu_latency', 2)}",
         ")",
     ])
 
@@ -73,6 +75,7 @@ def main() -> int:
     ap.add_argument("--no-div", dest="div_en", action="store_false", help="Disable hardware DIV/REM")
     ap.add_argument("--rf-ind", dest="rf_ind_en", action="store_true", default=None, help="Enable RF_IND indirect indexing")
     ap.add_argument("--no-rf-ind", dest="rf_ind_en", action="store_false", help="Disable RF_IND indirect indexing")
+    ap.add_argument("--alu-lat", dest="alu_latency", type=int, choices=[1, 2], default=None, help="ALU_SWAR pipeline latency in cycles (1 or 2)")
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / "build" / "compiler_param", help="Output directory")
     ap.add_argument("--emit-vhdl-generics", action="store_true", help="Print matching mahoraga_core VHDL generic map")
     ap.add_argument("--adf-only", action="store_true", help="Allow generating ADF for >8-bus exploration (skip 128b check)")
@@ -102,6 +105,8 @@ def main() -> int:
         cfg["div_en"] = args.div_en
     if args.rf_ind_en is not None:
         cfg["rf_indirect_en"] = args.rf_ind_en
+    if args.alu_latency is not None:
+        cfg["alu_latency"] = args.alu_latency
 
     if cfg["bus_count"] > MAX_128B_BUSES and not args.adf_only:
         print(

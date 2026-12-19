@@ -11,7 +11,8 @@ use work.mahoraga_pkg.all;
 
 entity fu_alu_swar is
   generic (
-    G_SWAR_NIBBLE_EN : boolean := SWAR_NIBBLE_EN
+    G_SWAR_NIBBLE_EN : boolean := SWAR_NIBBLE_EN;
+    G_ALU_LATENCY    : integer range 1 to 2 := 2
   );
   port (
     clk_i      : in  std_logic;
@@ -209,6 +210,8 @@ begin
     variable v_lres2 : std_logic_vector(XLEN/2-1 downto 0);
     variable v_lres4 : std_logic_vector(XLEN/4-1 downto 0);
     variable v_lres8 : std_logic_vector(XLEN/8-1 downto 0);
+    variable v_eff_a : xlen_t;
+    variable v_eff_m : xlen_t;
   begin
     if rising_edge(clk_i) then
       if rst_i = '1' then
@@ -232,72 +235,123 @@ begin
         if m_we_i = '1' then
           op_m_reg <= m_data_i;
         end if;
-        trig_reg <= trig_we_i;
-        if trig_we_i = '1' then
-          op_b_reg <= trig_b_i;
-          opc_reg  <= trig_op_i;
-          lane_reg <= lane_i;
+        if G_ALU_LATENCY = 2 then
+          trig_reg <= trig_we_i;
+          if trig_we_i = '1' then
+            op_b_reg <= trig_b_i;
+            opc_reg  <= trig_op_i;
+            lane_reg <= lane_i;
+          end if;
         end if;
 
-        -- Stage 2: Compute from registered inputs and register output
-        f_we_reg <= trig_reg;
-        if trig_reg = '1' then
+        -- Compute stage:
+        --   G_ALU_LATENCY = 2: Stage 2 computes from registered Stage 1 inputs (default v0.5.1)
+        --   G_ALU_LATENCY = 1: Single-cycle trigger -> registered output/flags (v0.6 option)
+        if (G_ALU_LATENCY = 2 and trig_reg = '1') or (G_ALU_LATENCY = 1 and trig_we_i = '1') then
+          f_we_reg <= '1';
           v_res := (others => '0');
           v_c   := '0';
           v_any := '0';
           v_all := '1';
 
-          case lane_reg is
-            when LANE_1X =>
-              eval_lane(XLEN, op_a_reg, op_b_reg, op_m_reg, opc_reg, v_lres1, v_c, v_nz);
-              v_res := v_lres1;
-              v_any := v_nz;
-              v_all := v_nz;
+          if G_ALU_LATENCY = 1 then
+            if a_we_i = '1' then
+              v_eff_a := a_data_i;
+            else
+              v_eff_a := op_a_reg;
+            end if;
+            if m_we_i = '1' then
+              v_eff_m := m_data_i;
+            else
+              v_eff_m := op_m_reg;
+            end if;
+            case lane_i is
+              when LANE_1X =>
+                eval_lane(XLEN, v_eff_a, trig_b_i, v_eff_m, trig_op_i, v_lres1, v_c, v_nz);
+                v_res := v_lres1;
+                v_any := v_nz;
+                v_all := v_nz;
 
-            when LANE_2X =>
-              for i in 0 to 1 loop
-                eval_lane(
-                  XLEN/2,
-                  op_a_reg((i+1)*(XLEN/2)-1 downto i*(XLEN/2)),
-                  op_b_reg((i+1)*(XLEN/2)-1 downto i*(XLEN/2)),
-                  op_m_reg((i+1)*(XLEN/2)-1 downto i*(XLEN/2)),
-                  opc_reg, v_lres2, v_c, v_nz
-                );
-                v_res((i+1)*(XLEN/2)-1 downto i*(XLEN/2)) := v_lres2;
-                v_any := v_any or v_nz;
-                v_all := v_all and v_nz;
-              end loop;
-
-            when LANE_4X =>
-              for i in 0 to 3 loop
-                eval_lane(
-                  XLEN/4,
-                  op_a_reg((i+1)*(XLEN/4)-1 downto i*(XLEN/4)),
-                  op_b_reg((i+1)*(XLEN/4)-1 downto i*(XLEN/4)),
-                  op_m_reg((i+1)*(XLEN/4)-1 downto i*(XLEN/4)),
-                  opc_reg, v_lres4, v_c, v_nz
-                );
-                v_res((i+1)*(XLEN/4)-1 downto i*(XLEN/4)) := v_lres4;
-                v_any := v_any or v_nz;
-                v_all := v_all and v_nz;
-              end loop;
-
-            when others => -- LANE_8X
-              if G_SWAR_NIBBLE_EN then
-                for i in 0 to 7 loop
+              when LANE_2X =>
+                for i in 0 to 1 loop
                   eval_lane(
-                    XLEN/8,
-                    op_a_reg((i+1)*(XLEN/8)-1 downto i*(XLEN/8)),
-                    op_b_reg((i+1)*(XLEN/8)-1 downto i*(XLEN/8)),
-                    op_m_reg((i+1)*(XLEN/8)-1 downto i*(XLEN/8)),
-                    opc_reg, v_lres8, v_c, v_nz
+                    XLEN/2,
+                    v_eff_a((i+1)*(XLEN/2)-1 downto i*(XLEN/2)),
+                    trig_b_i((i+1)*(XLEN/2)-1 downto i*(XLEN/2)),
+                    v_eff_m((i+1)*(XLEN/2)-1 downto i*(XLEN/2)),
+                    trig_op_i, v_lres2, v_c, v_nz
                   );
-                  v_res((i+1)*(XLEN/8)-1 downto i*(XLEN/8)) := v_lres8;
+                  v_res((i+1)*(XLEN/2)-1 downto i*(XLEN/2)) := v_lres2;
                   v_any := v_any or v_nz;
                   v_all := v_all and v_nz;
                 end loop;
-              else
-                -- Fallback to 4X when SWAR_NIBBLE_EN = false
+
+              when LANE_4X =>
+                for i in 0 to 3 loop
+                  eval_lane(
+                    XLEN/4,
+                    v_eff_a((i+1)*(XLEN/4)-1 downto i*(XLEN/4)),
+                    trig_b_i((i+1)*(XLEN/4)-1 downto i*(XLEN/4)),
+                    v_eff_m((i+1)*(XLEN/4)-1 downto i*(XLEN/4)),
+                    trig_op_i, v_lres4, v_c, v_nz
+                  );
+                  v_res((i+1)*(XLEN/4)-1 downto i*(XLEN/4)) := v_lres4;
+                  v_any := v_any or v_nz;
+                  v_all := v_all and v_nz;
+                end loop;
+
+              when others => -- LANE_8X
+                if G_SWAR_NIBBLE_EN then
+                  for i in 0 to 7 loop
+                    eval_lane(
+                      XLEN/8,
+                      v_eff_a((i+1)*(XLEN/8)-1 downto i*(XLEN/8)),
+                      trig_b_i((i+1)*(XLEN/8)-1 downto i*(XLEN/8)),
+                      v_eff_m((i+1)*(XLEN/8)-1 downto i*(XLEN/8)),
+                      trig_op_i, v_lres8, v_c, v_nz
+                    );
+                    v_res((i+1)*(XLEN/8)-1 downto i*(XLEN/8)) := v_lres8;
+                    v_any := v_any or v_nz;
+                    v_all := v_all and v_nz;
+                  end loop;
+                else
+                  for i in 0 to 3 loop
+                    eval_lane(
+                      XLEN/4,
+                      v_eff_a((i+1)*(XLEN/4)-1 downto i*(XLEN/4)),
+                      trig_b_i((i+1)*(XLEN/4)-1 downto i*(XLEN/4)),
+                      v_eff_m((i+1)*(XLEN/4)-1 downto i*(XLEN/4)),
+                      trig_op_i, v_lres4, v_c, v_nz
+                    );
+                    v_res((i+1)*(XLEN/4)-1 downto i*(XLEN/4)) := v_lres4;
+                    v_any := v_any or v_nz;
+                    v_all := v_all and v_nz;
+                  end loop;
+                end if;
+            end case;
+          else
+            case lane_reg is
+              when LANE_1X =>
+                eval_lane(XLEN, op_a_reg, op_b_reg, op_m_reg, opc_reg, v_lres1, v_c, v_nz);
+                v_res := v_lres1;
+                v_any := v_nz;
+                v_all := v_nz;
+
+              when LANE_2X =>
+                for i in 0 to 1 loop
+                  eval_lane(
+                    XLEN/2,
+                    op_a_reg((i+1)*(XLEN/2)-1 downto i*(XLEN/2)),
+                    op_b_reg((i+1)*(XLEN/2)-1 downto i*(XLEN/2)),
+                    op_m_reg((i+1)*(XLEN/2)-1 downto i*(XLEN/2)),
+                    opc_reg, v_lres2, v_c, v_nz
+                  );
+                  v_res((i+1)*(XLEN/2)-1 downto i*(XLEN/2)) := v_lres2;
+                  v_any := v_any or v_nz;
+                  v_all := v_all and v_nz;
+                end loop;
+
+              when LANE_4X =>
                 for i in 0 to 3 loop
                   eval_lane(
                     XLEN/4,
@@ -310,8 +364,38 @@ begin
                   v_any := v_any or v_nz;
                   v_all := v_all and v_nz;
                 end loop;
-              end if;
-          end case;
+
+              when others => -- LANE_8X
+                if G_SWAR_NIBBLE_EN then
+                  for i in 0 to 7 loop
+                    eval_lane(
+                      XLEN/8,
+                      op_a_reg((i+1)*(XLEN/8)-1 downto i*(XLEN/8)),
+                      op_b_reg((i+1)*(XLEN/8)-1 downto i*(XLEN/8)),
+                      op_m_reg((i+1)*(XLEN/8)-1 downto i*(XLEN/8)),
+                      opc_reg, v_lres8, v_c, v_nz
+                    );
+                    v_res((i+1)*(XLEN/8)-1 downto i*(XLEN/8)) := v_lres8;
+                    v_any := v_any or v_nz;
+                    v_all := v_all and v_nz;
+                  end loop;
+                else
+                  -- Fallback to 4X when SWAR_NIBBLE_EN = false
+                  for i in 0 to 3 loop
+                    eval_lane(
+                      XLEN/4,
+                      op_a_reg((i+1)*(XLEN/4)-1 downto i*(XLEN/4)),
+                      op_b_reg((i+1)*(XLEN/4)-1 downto i*(XLEN/4)),
+                      op_m_reg((i+1)*(XLEN/4)-1 downto i*(XLEN/4)),
+                      opc_reg, v_lres4, v_c, v_nz
+                    );
+                    v_res((i+1)*(XLEN/4)-1 downto i*(XLEN/4)) := v_lres4;
+                    v_any := v_any or v_nz;
+                    v_all := v_all and v_nz;
+                  end loop;
+                end if;
+            end case;
+          end if;
 
           res_reg   <= v_res;
           f_c_reg   <= v_c;
@@ -322,6 +406,8 @@ begin
           else
             f_z_reg <= '0';
           end if;
+        else
+          f_we_reg <= '0';
         end if;
       end if;
     end if;

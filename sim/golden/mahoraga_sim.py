@@ -99,9 +99,10 @@ def eval_alu_lane(w: int, a: int, b: int, m: int, opc: str) -> Tuple[int, int, i
 
 
 class MahoragaGoldenSim:
-    def __init__(self, imem_words: List[int], imem_depth: int = 1024, dmem_depth: int = 4096):
+    def __init__(self, imem_words: List[int], imem_depth: int = 1024, dmem_depth: int = 4096, alu_latency: int = 2):
         self.imem = list(imem_words) + [0] * max(0, imem_depth - len(imem_words))
         self.dmem = [0] * dmem_depth  # 32-bit words
+        self.alu_latency = int(alu_latency)
 
         # Pipeline & GCU state
         self.if_valid = 0
@@ -482,15 +483,24 @@ class MahoragaGoldenSim:
         alu_fwe_pre = [(a["fwe"], a["fz"], a["fc"], a["fany"], a["fall"]) for a in self.alu]
         for i in range(2):
             a = self.alu[i]
-            a["fwe"] = a["trig"]
-            if a["trig"]:
-                if a["lane"] == 0:
-                    res, c, nz = eval_alu_lane(32, a["a"], a["b"], a["m"], a["opc"])
+            if self.alu_latency == 1:
+                do_eval = bool(alu_t_we[i])
+                ev_a = alu_a_d[i] if alu_a_we[i] else a["a"]
+                ev_m = alu_m_d[i] if alu_m_we[i] else a["m"]
+                ev_b, ev_op, ev_lane = alu_t_b[i], alu_t_op[i], lane
+            else:
+                do_eval = bool(a["trig"])
+                ev_a, ev_m = a["a"], a["m"]
+                ev_b, ev_op, ev_lane = a["b"], a["opc"], a["lane"]
+            a["fwe"] = 1 if do_eval else 0
+            if do_eval:
+                if ev_lane == 0:
+                    res, c, nz = eval_alu_lane(32, ev_a, ev_b, ev_m, ev_op)
                     a["res"], a["fc"], a["fany"], a["fall"] = res, c, nz, nz
-                elif a["lane"] == 1:
+                elif ev_lane == 1:
                     res, any_f, all_f, c = 0, 0, 1, 0
                     for k in range(2):
-                        lr, c, nz = eval_alu_lane(16, a["a"] >> (k * 16), a["b"] >> (k * 16), a["m"] >> (k * 16), a["opc"])
+                        lr, c, nz = eval_alu_lane(16, ev_a >> (k * 16), ev_b >> (k * 16), ev_m >> (k * 16), ev_op)
                         res |= lr << (k * 16)
                         any_f |= nz
                         all_f &= nz
@@ -498,7 +508,7 @@ class MahoragaGoldenSim:
                 else:
                     res, any_f, all_f, c = 0, 0, 1, 0
                     for k in range(4):
-                        lr, c, nz = eval_alu_lane(8, a["a"] >> (k * 8), a["b"] >> (k * 8), a["m"] >> (k * 8), a["opc"])
+                        lr, c, nz = eval_alu_lane(8, ev_a >> (k * 8), ev_b >> (k * 8), ev_m >> (k * 8), ev_op)
                         res |= lr << (k * 8)
                         any_f |= nz
                         all_f &= nz
@@ -509,9 +519,10 @@ class MahoragaGoldenSim:
                 a["a"] = alu_a_d[i]
             if alu_m_we[i]:
                 a["m"] = alu_m_d[i]
-            a["trig"] = alu_t_we[i]
-            if alu_t_we[i]:
-                a["b"], a["opc"], a["lane"] = alu_t_b[i], alu_t_op[i], lane
+            if self.alu_latency == 2:
+                a["trig"] = alu_t_we[i]
+                if alu_t_we[i]:
+                    a["b"], a["opc"], a["lane"] = alu_t_b[i], alu_t_op[i], lane
 
         # SHIFT_PERM (stage B for 2-stage PEXT)
         s = self.shf
@@ -838,15 +849,17 @@ def main() -> int:
     ap.add_argument("--imem-depth", type=int, default=1024, help="IMEM depth in bundles")
     ap.add_argument("--profile", action="store_true", help="Print bus/FU utilization heatmap")
     ap.add_argument("--archfile", type=Path, default=None, help="Optional arch_resolved.json to verify FU/bus usage")
+    ap.add_argument("--alu-lat", type=int, choices=[1, 2], default=None, help="Override ALU_SWAR latency (1 or 2 cycles)")
     args = ap.parse_args()
 
     arch_cfg = None
     if args.archfile is not None:
         import json
         arch_cfg = json.loads(args.archfile.read_text())
+    alu_lat = args.alu_lat if args.alu_lat is not None else (int(arch_cfg.get("alu_latency", arch_cfg.get("G_ALU_LATENCY", 2))) if arch_cfg else 2)
 
     words = [int(line.strip(), 16) for line in args.imem_hex.read_text().splitlines() if line.strip()]
-    sim = MahoragaGoldenSim(words, imem_depth=max(args.imem_depth, len(words) + 16))
+    sim = MahoragaGoldenSim(words, imem_depth=max(args.imem_depth, len(words) + 16), alu_latency=alu_lat)
     if args.dmem and args.dmem.exists():
         dwords = [int(line.strip(), 16) for line in args.dmem.read_text().splitlines() if line.strip()]
         for idx, dw in enumerate(dwords):

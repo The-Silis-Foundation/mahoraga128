@@ -14,7 +14,8 @@ entity mahoraga_core is
     G_BUS_DST_MASK   : bus_mask_t := BUS_MASK_ALL;
     G_FU_DIV_EN      : boolean    := FU_DIV_EN;
     G_RF_INDIRECT_EN : boolean    := RF_INDIRECT_EN;
-    G_SWAR_NIBBLE_EN : boolean    := SWAR_NIBBLE_EN
+    G_SWAR_NIBBLE_EN : boolean    := SWAR_NIBBLE_EN;
+    G_ALU_LATENCY    : integer range 1 to 2 := 2
   );
   port (
     clk_i       : in  std_logic;
@@ -597,7 +598,8 @@ begin
   gen_alu : for i in 0 to N_ALU_SWAR-1 generate
     u_alu : entity work.fu_alu_swar
       generic map (
-        G_SWAR_NIBBLE_EN => G_SWAR_NIBBLE_EN
+        G_SWAR_NIBBLE_EN => G_SWAR_NIBBLE_EN,
+        G_ALU_LATENCY    => G_ALU_LATENCY
       )
       port map (
         clk_i      => clk_i,

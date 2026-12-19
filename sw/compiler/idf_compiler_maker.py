@@ -205,17 +205,18 @@ def build_adf_xml(cfg: Dict[str, Any]) -> ET.Element:
         else:
             ET.SubElement(fu, "address-space")
 
-    # ALU_SWAR units (2-cycle registered latency; BOTH ALU0 and ALU1 unlocked in v0.5!)
+    # ALU_SWAR units (G_ALU_LATENCY = 1 or 2; BOTH ALU0 and ALU1 unlocked in v0.5!)
     alu_ops_2in = ["add", "sub", "and", "ior", "xor", "eq", "gt", "gtu",
                    "swar_add8_sat", "swar_add16_sat", "swar_cmp_eq8"]
     n_adf_alu = cfg["N_ALU_SWAR"]
+    alu_lat = int(cfg.get("alu_latency", cfg.get("ALU_LATENCY", 2)))
     for i in range(n_adf_alu):
         add_fu(
             f"ALU{i}", None,
             [("in1", xlen, True, False),
              ("in2", xlen, True, True),
              ("out1", xlen, False, False)],
-            [(op, 2, [(1, "in1"), (2, "in2"), (3, "out1")]) for op in alu_ops_2in],
+            [(op, alu_lat, [(1, "in1"), (2, "in2"), (3, "out1")]) for op in alu_ops_2in],
         )
 
     # SHIFT_PERM units (2-cycle registered latency, 3-cycle for 2-stage pext)
@@ -392,6 +393,9 @@ def normalize_arch_cfg(raw: Dict[str, Any]) -> Dict[str, Any]:
     xlen = int(pick("XLEN", "xlen", 32))
     div_en = bool(pick("FU_DIV_EN", "div_en", True)) if mul_count > 0 else False
     rf_ind_en = bool(pick("RF_INDIRECT_EN", "rf_indirect_en", True))
+    alu_lat = int(pick("G_ALU_LATENCY", "alu_latency", 2))
+    if alu_lat not in (1, 2):
+        raise ValueError(f"alu_latency must be 1 or 2, got {alu_lat}")
     return {
         # VHDL-style keys (backward compatible)
         "XLEN": xlen,
@@ -421,6 +425,7 @@ def normalize_arch_cfg(raw: Dict[str, Any]) -> Dict[str, Any]:
         "rf_a_size": rf_a_size,
         "rf_b_size": rf_b_size,
         "bool_rf_size": bool_rf_size,
+        "alu_latency": alu_lat,
     }
 
 
