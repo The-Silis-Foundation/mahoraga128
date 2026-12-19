@@ -19,7 +19,10 @@ jobs:
           sudo apt-get install -y ghdl-mcode python3 gcc make
 
       - name: Run lockstep regression tests
-        run: make test
+        run: |
+          mkdir -p build
+          python3 tools/asm/mahoraga_asm.py sw/tests/test_smoke.s -o build/test_smoke.hex
+          make test
 
       - name: Run generic scaling sweep
         run: make test-generics
