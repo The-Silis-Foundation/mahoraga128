@@ -280,3 +280,49 @@ Verified in GHDL (`--std=08 -frelaxed`) with `tools/check_realtime.py` inspectin
 - **Software-defined control flow & lowering:** `tpef_to_mahoraga.py` currently has known lowering mismatches on `a1_intr` (`proto_manchester_hdlc`) and `a3_plain` (`emu_rv32i_guest`) in `adapt_suite.c`. Both are excluded from benchmark claims until the delay-slot relocation pass is reworked.
 - **Post-stall-fix OOC metrics pending:** Vivado 2024.1 OOC synthesis/P&R has not yet been re-run after the `v0.5.1` `stall_i` and `gcu_redirect` fixes; Section 10 OOC figures reflect pre-stall-fix RTL.
 - **Single-context `v0.5.1`:** No hardware MMU, atomic memory operations, or precise exception commit stage yet (`v1+` roadmap).
+
+---
+
+## 12. Multi-Tier Parameterized Scaling vs. Reference Baselines
+
+Generated end-to-end via `sw/compiler/mahoraga_cc.py` (`--archfile` + direct CLI flags, zero hardcoded profiles) through `tcecc 2.2-pre` → `tpef_to_mahoraga.py` → `mahoraga_asm.py` → `mahoraga_sim.py --profile --archfile`, with GHDL (`--std=08 -frelaxed`) lockstep verified on `k0`, `k1`, `k4`, and `k5` for every tier (`12/12` GHDL lockstep PASS).
+
+- **Tier A (`4B/1ALU/1LSU/0MUL`, `--no-div --no-rf-ind`):** `--buscount 4 --alucount 1 --lsucount 1 --shiftcount 1 --mulcount 0 --no-div --no-rf-ind --xlen 32`
+- **Tier B (`4B/1ALU/1LSU/1MUL`, `--div --no-rf-ind`):** `--buscount 4 --alucount 1 --lsucount 1 --shiftcount 1 --mulcount 1 --div --no-rf-ind --xlen 32`
+- **Tier C (`8B/2ALU/2LSU/1MUL`, `--div --rf-ind`):** `--buscount 8 --alucount 2 --lsucount 2 --shiftcount 1 --mulcount 1 --div --rf-ind --xlen 32`
+
+### 12.1 Compute Cycles (`k0..k8`) & Geometric-Mean Cycle Ratio
+
+| Benchmark | `PicoRV32` | `NEORV32` | `VexRiscv` (Warm) | `CV32A6` (Warm) | `NaxRiscv` (Warm) | Tier A Plain (`4B/0MUL`) | Tier B Plain (`4B/1MUL`) | Tier B Intr (`4B/1MUL`) | Tier C Plain (`8B/1MUL`) | Tier C Intr (`8B/1MUL`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`k0` `scalar_control`** | 1,572 | 1,049 | 413 | 420 | 244 | 1,381 (`1.16/4`, GHDL PASS) | 1,006 (`1.17/4`, GHDL PASS) | 1,006 (`1.17/4`, GHDL PASS) | 979 (`1.15/8`, GHDL PASS) | 979 (`1.15/8`, GHDL PASS) |
+| **`k1` `fast_math`** | 7,747 | 6,049 | 3,109 | 2,360 | 2,820 | 33,917 (`1.31/4`, GHDL PASS) | 5,070 (`1.21/4`, GHDL PASS) | 5,070 (`1.21/4`, GHDL PASS) | 4,593 (`1.21/8`, GHDL PASS) | 4,593 (`1.21/8`, GHDL PASS) |
+| **`k2` `bitmanip_wire`** | 101,646 | 175,459 | 28,823 | 30,816 | 20,621 | 96,627 (`1.22/4`) | 51,768 (`1.19/4`) | **5,235** (`1.50/4`) | 49,786 (`1.23/8`) | 5,810 (`1.45/8`) |
+| **`k3` `swar_pixel_blend`** | 19,560 | 48,451 | 3,863 | 3,362 | 2,059 | 43,901 (`1.43/4`) | 8,808 (`1.75/4`) | **1,322** (`1.43/4`) | 11,947 (`1.50/8`) | 1,511 (`1.25/8`) |
+| **`k4` `swar_fir16`** | 2,504 | 3,194 | 702 | 614 | 456 | 27,744 (`1.31/4`, GHDL PASS) | 1,098 (`1.25/4`, GHDL PASS) | 1,062 (`1.20/4`, GHDL PASS) | 1,030 (`1.18/8`, GHDL PASS) | 1,064 (`1.20/8`, GHDL PASS) |
+| **`k5` `crypto_chacha`** | 1,902 | 3,742 | 580 | 489 | 424 | 1,599 (`1.33/4`, GHDL PASS) | 951 (`1.35/4`, GHDL PASS) | **593** (`1.39/4`, GHDL PASS) | 911 (`1.39/8`, GHDL PASS) | 693 (`1.19/8`, GHDL PASS) |
+| **`k6` `int8_gemm8x8`** | 28,622 | 20,044 | 7,654 | 6,696 | 3,719 | *timeout (>500k)* | *FAIL (12,108)* | *FAIL (6,608)* | 13,580 (`1.26/8`) | 7,176 (`1.33/8`) |
+| **`k7` `int8_gemm32x32`** | 1,407,470 | 979,300 | 366,022 | 299,206 | 163,150 | *timeout (>1.5M)* | *FAIL (559,020)* | *FAIL (188,336)* | 656,300 (`1.20/8`) | 240,528 (`1.25/8`) |
+| **`k8` `fp32_matmul8x8`** | 225,277 | 322,638 | 71,936 | 67,021 | 39,820 | *timeout (>500k)* | 142,641 (`1.22/4`) | **123,333** (`1.26/4`) | 145,797 (`1.19/8`) | 139,851 (`1.18/8`) |
+| **Geomean vs. `NEORV32`** | — | 1.00× | — | — | — | 0.65× (6/9) | 2.49× (7/9) | **4.98×** (7/9) | 2.21× (9/9) | **4.37×** (9/9) |
+| **Geomean vs. `PicoRV32`** | 1.00× | — | — | — | — | 0.49× (6/9) | 1.85× (7/9) | **3.70×** (7/9) | 1.90× (9/9) | **3.76×** (9/9) |
+| **Geomean vs. `VexRiscv`** | — | — | 1.00× | — | — | 0.14× (6/9) | 0.53× (7/9) | **1.06×** (7/9) | 0.54× (9/9) | **1.06×** (9/9) |
+| **Geomean vs. `CV32A6`** | — | — | — | 1.00× | — | 0.12× (6/9) | 0.48× (7/9) | **0.96×** (7/9) | 0.48× (9/9) | **0.94×** (9/9) |
+| **Geomean vs. `NaxRiscv`** | — | — | — | — | 1.00× | 0.09× (6/9) | 0.35× (7/9) | **0.70×** (7/9) | 0.33× (9/9) | **0.65×** (9/9) |
+| **Mean `Avg Bus/Cyc`** | — | — | — | — | — | `1.29/4` (`32.3%`) | `1.31/4` (`32.8%`) | `1.31/4` (`32.8%`) | `1.26/8` (`15.8%`) | `1.25/8` (`15.6%`) |
+
+### 12.2 Artix-7 (`xc7a100tcsg324-1`) PPA & Area-Delay Product Summary
+
+| Core | Slice LUTs | Slice FFs | `DSP48E1` | BRAM | Achieved $f_{\text{max}}$ | Notes |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`PicoRV32`** | 1,402 | 778 | 4 | 0 | 142.90 MHz | Vivado 2024.2 OOC |
+| **`NEORV32_CPU`** | 1,515 | 894 | 4 | 1 | 109.17 MHz | Vivado 2024.2 OOC |
+| **`GEMMrv32`** | 1,670 | 1,193 | 4 | 1 | 114.12 MHz | Vivado 2024.2 OOC (`IO_CFS_EN=true`) |
+| **`VexRiscv GenFull`** | 1,859 | 1,496 | 4 | 5.5 | 115.64 MHz | Vivado 2024.1 OOC (incl. SV32 + 4KB I$/D$) |
+| **`CV32A6`** | 18,878 | 9,461 | 4 | 40 | 38.22 MHz | Vivado 2024.1 OOC (incl. SV32 + 16/32KB I$/D$) |
+| **`NaxRiscv OoO`** | 13,002 | 7,995 | 4 | 24 | 99.77 MHz | Vivado 2024.1 OOC (incl. SV32 + I$/D$ + OoO) |
+| **`Mahoraga` Tier A (`4B/1ALU/0MUL`)** | *Pending OOC* | *Pending OOC* | *0* | *0* | *Pending OOC* | Pending Vivado OOC (remote build host offline) |
+| **`Mahoraga` Tier B (`4B/1ALU/1MUL`)** | *Pending OOC* | *Pending OOC* | *4* | *0* | *Pending OOC* | Pending Vivado OOC (remote build host offline) |
+| **`Mahoraga` Tier C (`8B/2ALU/1MUL`)** | 8,012 | 1,554 | 4 | 0 | 102.50 MHz | Vivado 2024.1 OOC (**pre-stall-fix `v0.5.1`**) |
+
+> *Geomean cycle ratios are computed strictly over passing workloads for each tier (`6/9` Tier A, `7/9` Tier B, `9/9` Tier C); `baseline_cycles / mahoraga_cycles > 1.00×` indicates fewer cycles on Mahoraga.*

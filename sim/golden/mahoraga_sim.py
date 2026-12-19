@@ -866,9 +866,10 @@ def main() -> int:
     cyc_cnt = sim.prof["cycles"]
     print(f"[mahoraga_sim] Simulated {cyc_cnt} cycles (halted={sim.halted}, dmem[0]=0x{sim.dmem[0]:08X})")
     if args.profile and cyc_cnt > 0:
-        b_pct = [100.0 * x / cyc_cnt for x in sim.prof["bus"]]
+        bus_denom = int(arch_cfg.get("bus_count", arch_cfg.get("NUM_BUSES", 8))) if arch_cfg else 8
+        b_pct = [100.0 * x / cyc_cnt for x in sim.prof["bus"][:bus_denom]]
         avg_b = sum(sim.prof["bus"]) / cyc_cnt
-        print("  BUS % : " + " ".join(f"B{i}={p:4.1f}%" for i, p in enumerate(b_pct)) + f" | avg={avg_b:.2f}/8")
+        print("  BUS % : " + " ".join(f"B{i}={p:4.1f}%" for i, p in enumerate(b_pct)) + f" | avg={avg_b:.2f}/{bus_denom}")
         fu_str = " ".join(f"{k}={100.0*v/cyc_cnt:4.1f}%" for k, v in sim.prof["fu"].items())
         print(f"  FU %  : {fu_str}")
         print(f"  RF/CTL: RFW0={100.0*sim.prof['rfw0']/cyc_cnt:4.1f}% RFW1={100.0*sim.prof['rfw1']/cyc_cnt:4.1f}% "
