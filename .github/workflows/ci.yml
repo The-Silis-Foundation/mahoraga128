@@ -16,7 +16,7 @@ jobs:
       - name: Install GHDL, Python, and C toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y ghdl-gcc python3 gcc make
+          sudo apt-get install -y ghdl-mcode python3 gcc make
 
       - name: Run lockstep regression tests
         run: make test
