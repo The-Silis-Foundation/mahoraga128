@@ -12,6 +12,7 @@ entity fu_shift_perm is
   port (
     clk_i     : in  std_logic;
     rst_i     : in  std_logic;
+    stall_i   : in  std_logic := '0';
     a_we_i    : in  std_logic;
     a_data_i  : in  xlen_t;
     c_we_i    : in  std_logic;
@@ -71,7 +72,7 @@ begin
         pext_pend_reg <= '0';
         pext_byte_reg <= (others => (others => '0'));
         pext_cnt_reg  <= (others => (others => '0'));
-      else
+      elsif stall_i = '0' then
         if a_we_i = '1' then
           op_a_reg <= a_data_i;
         end if;

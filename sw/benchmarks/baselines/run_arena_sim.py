@@ -95,8 +95,8 @@ def run_picorv32(rv_gcc: str, objcopy: str) -> Dict[str, Tuple[int, int]]:
     vvp_f = ARENA_DIR / "tb_picorv32.vvp"
     subprocess.run([
         rv_gcc, "-march=rv32im", "-mabi=ilp32", "-O2", "-nostdlib", "-ffreestanding",
-        "-T", "sw/benchmarks/arena/link.ld",
-        "sw/benchmarks/arena/crt0.S", "sw/benchmarks/arena/rv32_arena.c",
+        "-T", "sw/benchmarks/baselines/link.ld",
+        "sw/benchmarks/baselines/crt0.S", "sw/benchmarks/baselines/rv32_arena.c",
         "-lgcc", "-o", str(elf)
     ], cwd=REPO_ROOT, check=True)
     subprocess.run([objcopy, "-O", "binary", str(elf), str(bin_f)], check=True)
@@ -105,7 +105,7 @@ def run_picorv32(rv_gcc: str, objcopy: str) -> Dict[str, Tuple[int, int]]:
         raw += b"\x00"
     hex_f.write_text("\n".join(f"{int.from_bytes(raw[i:i+4], 'little'):08X}" for i in range(0, len(raw), 4)) + "\n")
     subprocess.run([
-        "iverilog", "-o", str(vvp_f), "sw/benchmarks/arena/tb_picorv32.v", str(PICORV32_V)
+        "iverilog", "-o", str(vvp_f), "sw/benchmarks/baselines/tb_picorv32.v", str(PICORV32_V)
     ], cwd=REPO_ROOT, check=True)
     p = subprocess.run(["vvp", str(vvp_f)], cwd=REPO_ROOT, capture_output=True, text=True, check=True)
     res: Dict[str, Tuple[int, int]] = {}
@@ -127,8 +127,8 @@ def run_neorv32_family(rv_gcc: str, objcopy: str, use_cfs: bool, tag: str) -> Di
     cflags = ["-DGEMMRV32_CFS=1"] if use_cfs else []
     subprocess.run([
         rv_gcc, "-march=rv32im", "-mabi=ilp32", "-O2", "-nostdlib", "-ffreestanding",
-        *cflags, "-T", "sw/benchmarks/arena/neorv32_link.ld",
-        "sw/benchmarks/arena/neorv32_crt0.S", "sw/benchmarks/arena/rv32_arena.c",
+        *cflags, "-T", "sw/benchmarks/baselines/neorv32_link.ld",
+        "sw/benchmarks/baselines/neorv32_crt0.S", "sw/benchmarks/baselines/rv32_arena.c",
         "-lgcc", "-o", str(elf)
     ], cwd=REPO_ROOT, check=True)
     subprocess.run([objcopy, "-O", "binary", str(elf), str(bin_f)], check=True)
@@ -138,7 +138,7 @@ def run_neorv32_family(rv_gcc: str, objcopy: str, use_cfs: bool, tag: str) -> Di
     vhds.append(imem_vhd)
     subprocess.run(["ghdl", "-i", "--std=08", f"--workdir={work_dir}", "--work=neorv32", *[str(v) for v in vhds]], check=True)
     subprocess.run(["ghdl", "-i", "--std=08", f"--workdir={work_dir}", "--work=neorv32",
-                    str(REPO_ROOT / "sw/benchmarks/arena/tb_neorv32_arena.vhd")], check=True)
+                    str(REPO_ROOT / "sw/benchmarks/baselines/tb_neorv32_arena.vhd")], check=True)
     subprocess.run(["ghdl", "-m", "--std=08", f"--workdir={work_dir}", "--work=neorv32", "tb_neorv32_arena"], check=True)
     p = subprocess.run([
         "ghdl", "-r", "--std=08", f"--workdir={work_dir}", "--work=neorv32", "tb_neorv32_arena",

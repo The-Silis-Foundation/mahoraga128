@@ -1,12 +1,14 @@
-# Mahoraga v0.4 — 7-Workload PPA Fighting Arena & Nexys A7-100T Silicon Signoff (`docs/ppa_arena.md`)
+# Performance, Utilization & FPGA Implementation Evaluation (`docs/benchmarks.md`)
 
-**Contenders:** `Mahoraga v0.4` (TTA-SWAR) vs. `PicoRV32` (RV32IM) vs. `NEORV32` (RV32IM) vs. `GEMMrv32` (RV32IM + 8×8 Systolic CFS)
+**Evaluated Core:** `Mahoraga` (TTA-SWAR) alongside Reference Baselines: `PicoRV32` (RV32IM), `NEORV32` (RV32IM), and `GEMMrv32` (RV32IM + 8×8 Systolic CFS)
 
-> **Integrity Policy:** Every cycle count, LUT/FF/LUTRAM/DSP count, $f_{\text{max}}$ (MHz), power figure, and silicon VIO measurement below comes directly from tool runs executed in this session (`ghdl 4.1.0`, `iverilog`, `riscv64-unknown-elf-gcc 15.2.0`, **Vivado 2024.2** targeting `xc7a100tcsg324-1`, and real **Nexys A7-100T** hardware via JTAG VIO).
+> **Integrity Policy:** Every cycle count, LUT/FF/LUTRAM/DSP count, $f_{\text{max}}$ (MHz), power figure, and hardware VIO measurement below comes directly from tool runs executed in this repository (`ghdl 4.1.0`, `iverilog`, `riscv64-unknown-elf-gcc 15.2.0`, **Vivado 2024.1 / 2024.2** targeting `xc7a100tcsg324-1`, and **Nexys A7-100T** hardware via JTAG VIO).
+>
+> **Note on `v0.5.1` Stall-Fix OOC Status:** The `v0.5.1` Vivado 2024.1 OOC numbers (`8,012` LUTs, `102.50 MHz`, `WNS = +0.120 ns`) and hardware captures in Section 10 were captured **prior** to the `v0.5.1` `stall_i` pipeline-gating and `gcu_redirect` overlap fix (`rtl/core/`). Remote Vivado OOC re-synthesis on `xc7a100tcsg324-1` is pending environment availability and will update Section 10 once executed.
 
 ---
 
-## 1. Arena Rules & Core Configurations
+## 1. Evaluation Methodology & Reference Baseline Configurations
 
 | Core | Architecture / ISA | Exact Configuration |
 | :--- | :--- | :--- |
@@ -17,7 +19,7 @@
 
 ---
 
-## 2. Performance Arena (7 Families / 9 Workloads — Cycles & Wall-Clock µs @ Post-Route $f_{\text{max}}$)
+## 2. MCU-Class Baseline Comparison (7 Families / 9 Workloads — Cycles & Wall-Clock µs @ Post-Route $f_{\text{max}}$)
 
 Wall-clock time (µs) uses each core's Vivado 2024.2 post-route achieved $f_{\text{max}}$: `Mahoraga v0.4` = **85.22 MHz**, `PicoRV32` = **142.90 MHz**, `NEORV32` = **109.17 MHz**, `GEMMrv32` = **114.12 MHz**.
 
@@ -136,9 +138,9 @@ Compiled locally via `tcecc 2.2-pre --little-endian` (`mahoraga-openasip:local`)
 
 ---
 
-## 9. Big-Core Linux-Class Arena (`Mahoraga v0.5` vs. `VexRiscv`, `CV32A6`, `NaxRiscv`)
+## 9. Application-Class Reference Baselines (`Mahoraga v0.5` vs. `VexRiscv`, `CV32A6`, `NaxRiscv`)
 
-To test whether `Mahoraga v0.5` (`7,794 LUTs`, `95.18 MHz`) behaves like an over-engineered MCU, a programmable compute accelerator, or a Linux-class microprocessor contender, we benchmarked it against three **32-bit (`XLEN=32`) Linux-capable RISC-V cores** using the exact same `bench_suite.c` (`-O3`, `riscv64-unknown-elf-gcc 15.2.0`) in Verilator (`5.020`) and **Vivado 2024.1** OOC P&R on `xc7a100tcsg324-1`:
+To evaluate how `Mahoraga v0.5` (`7,794 LUTs`, `95.18 MHz`) compares against **32-bit (`XLEN=32`) Linux-capable RISC-V reference baselines**, we benchmarked it using the exact same `bench_suite.c` (`-O3`, `riscv64-unknown-elf-gcc 15.2.0`) in Verilator (`5.020`) and **Vivado 2024.1** OOC P&R on `xc7a100tcsg324-1`:
 
 - **`VexRiscv` (`GenFull`):** 5-stage in-order `RV32IM` (`-march=rv32im -O3`), 4KB 1-way I$ + 4KB 1-way D$, SV32 MMU (4-entry ITLB + 6-entry DTLB), `DYNAMIC` BPU, HW `MUL/DIV`.
 - **`CV32A6` (`fpga_linux_cv32a6`):** 6-stage in-order `RV32IMAC` (`-march=rv32imac -O3`), 16KB 4-way HPICache + 32KB 8-way HPDcache (backed by Xilinx `XPM_MEMORY` BRAMs via `tc_sram_xilinx.sv`; note behavioral 2D-packed `hpdcache` SRAM arrays overflowed Artix-7 at `191,058` LUTs / `480,570` FFs before XPM mapping), SV32 MMU (64-entry shared TLB), BHT/BTB.
@@ -193,9 +195,9 @@ Rival cores ran both **Cold-Start (`pass=0`)** and **Warm-Cache (`pass=1`)** in 
 
 ---
 
-## 10. `Mahoraga v0.5.1` (`102.50 MHz`) & "Divine General Adaptation Arena"
+## 10. `Mahoraga v0.5.1` (`102.50 MHz` Pre-Stall-Fix OOC) — Protocol Adaptation & RV32I Emulation
 
-Breaking the `gen_alu[0]/f_any` 17-level reduction path in `fu_alu_swar.vhd` pushed `Mahoraga v0.5.1` past the 100 MHz barrier on `xc7a100tcsg324-1` (**Vivado 2024.1 OOC**):
+Breaking the `gen_alu[0]/f_any` 17-level reduction path in `fu_alu_swar.vhd` pushed `Mahoraga v0.5.1` past the 100 MHz barrier on `xc7a100tcsg324-1` (**Vivado 2024.1 OOC**, captured **prior** to the `stall_i` + `gcu_redirect` hardening fix):
 - **Achieved $f_{\text{max}}$:** **`102.50 MHz`** (`target = 101.25 MHz`, `WNS = +0.120 ns`) — critical path moved to `rep_act_reg_reg_rep/C -> u_rf/gen_write_b.rf_bank_b_reg_r1_0_31_0_5/RAMA_D1/I` (`9.415 ns`, **8 logic levels**).
 - **Utilization & Power:** **8,012 Slice LUTs** (`7,924` logic, **88 LUTRAMs**), **1,554 Slice FFs**, **4 `DSP48E1`**, **0 BRAM**, **0.103 W** total (`0.019 W` dynamic, `0.084 W` static).
 - **Hierarchical LUTs:** `u_shift` `2,105`, `u_alu[1]` `1,434`, `u_alu[0]` `1,324`, `u_gcu` `1,095`, `u_mul` `952`, `u_rf` `612` (`88` LUTRAM), `u_lsu[0]` `326`, `u_lsu[1]` `184`.
@@ -220,9 +222,9 @@ Breaking the `gen_alu[0]/f_any` 17-level reduction path in `fu_alu_swar.vhd` pus
 
 - **`0%` Unused ("Dead") Opcodes Across All 13 Native Kernels:** `SHUFFLE`, `ZIP`, `UNZIP`, `FIRST_MATCH`, `BSWAP`, `POPCNT`, `BINS`, `ROR`, `MIN`, `MAX`, `SUB_SAT`, `SELECT_MASK`, `CSR_RD`/`CSR_WR` (outside setup), and `REPEAT` (used only in `bench_fast_math`, `1,024` iterations). `LSU1` (`BUS5`) and `BUS7` sit near `0%` on register-resident kernels (`0.0%–6.9%`). (Note: `RF_IND` Hits above reflect the fixed `sim/golden/mahoraga_sim.py` indirect-flag counter; `RF_IND=0` on `bench_scalar_control` and `3,473` on `adapt_rv32i_emu`.)
 
-### 10.2 7-Core Adaptation & RV32I Emulation Arena (`adapt_suite.c -O3` vs. Native `.s`)
+### 10.2 Protocol Adaptation & RV32I Emulation (`adapt_suite.c -O3` vs. Native `.s`)
 
-All 7 contenders hit exact golden checksums (`0x1D23AD72`, `0xDEA6A4D1`, `0x4C99E9B5`, `0xFB03B709`; `guest_insns = 1,835`). Compiled-C Mahoraga runs via `tcecc -> tpef_to_mahoraga.py` (`a0_plain`/`a1_plain`/`a2_plain`/`a2_intr` GHDL lockstep PASS; `a1_intr` and `a3_plain` halted with mismatched checksums after the 3-attempt lowering cap and are excluded from winning claims).
+All 7 evaluated configurations hit exact golden checksums (`0x1D23AD72`, `0xDEA6A4D1`, `0x4C99E9B5`, `0xFB03B709`; `guest_insns = 1,835`). Compiled-C Mahoraga runs via `tcecc -> tpef_to_mahoraga.py` (`a0_plain`/`a1_plain`/`a2_plain`/`a2_intr` GHDL lockstep PASS; `a1_intr` and `a3_plain` halted with mismatched checksums and are excluded from performance claims).
 
 | Core (LUTs / $f_{\text{max}}$) | `proto_can_codec` (cyc / µs / ADP) | `proto_manchester_hdlc` (cyc / µs / ADP) | `proto_quad_wire_uart_spi` (cyc / µs / ADP) | `emu_rv32i_guest` (cyc / µs / ADP) | `CPI_emu` |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -248,3 +250,33 @@ Built with the two-process TDP BRAM `mem_dmem_tdp.vhd` (`u_dmem` = `2 RAMB36`, `
 | `1`: **`proto_manchester_hdlc`** | `0xDEA6A4D1` | **33,388** / 667.76 (**PASS, 1:1 sim**) | 98,541 / 1,970.82 (**PASS**) | 127,298 / 2,545.96 (**PASS**) |
 | `2`: **`proto_quad_wire_uart_spi`** | `0x4C99E9B5` | **3,709** / 74.18 (**PASS, 1:1 sim**) | 17,597 / 351.94 (**PASS**) | 23,564 / 471.28 (**PASS**) |
 | `3`: **`emu_rv32i_guest`** | `0xFB03B709` | **62,893** / 1,257.86 (**PASS, 1:1 sim**) | 375,425 / 7,508.50 (**PASS**) | 453,360 / 9,067.20 (**PASS**) |
+
+---
+
+## 11. Real-Time Determinism & Bus-Stall Stress Verification
+
+### 11.1 Random `IMEM`/`DMEM` Backpressure Stall Stress (`make test-stalls`)
+
+`sim/tb/tb_mahoraga.vhd` includes an optional generic `G_STALL_STRESS : boolean := false` (seeded via `G_STALL_SEED`) that injects pseudo-random `imem_rsp.ready = '0'` and `dmem_rsp.ready = '0'` wait states, including simultaneous stalls during `REPEAT`, `PEXT`, `MUL`, and `JUMP`.
+
+After adding `stall_i` pipeline gating across `fu_alu_swar.vhd`, `fu_shift_perm.vhd`, `fu_mul_div.vhd`, `fu_lsu.vhd`, and `fu_gcu.vhd` (freezing `flags_reg`, `b0`/`b1`, `op_a_reg`, `redir_pend_reg`, and `tbl_jump_pend` while stalled):
+
+| Test | Zero-Stall Cycles | Stall-Stress Seed `0xACE1` | Stall-Stress Seed `0x55AA` | Final Checksum / `VAL=1` Match |
+| :--- | :---: | :---: | :---: | :---: |
+| **`test_smoke.s`** | 56 | PASS | PASS | Exact match |
+| **`test_hardening.s`** | 254 | PASS | PASS | Exact match |
+| **`adapt_rv32i_emu.s`** | 62,881 | 114,251 cyc (`0xFB03B709`) | 114,317 cyc (`0xFB03B709`) | **53,761 / 53,761** `VAL=1` bundles identical |
+
+### 11.2 Real-Time Zero-Jitter Timing Emulation (`make test-realtime`)
+
+Verified in GHDL (`--std=08 -frelaxed`) with `tools/check_realtime.py` inspecting exact `MEMWE0=1` cycle timestamps:
+
+- **`sw/benchmarks/rt_vga_timing.s`** (`640×480 @ 60 Hz` at 50 MHz, 2 cycles/pixel): **4 scanlines**, `6,412` total cycles, `period = 1,600` cycles (`32.00 µs`), `HSYNC = 192` cycles (`3.84 µs`), **jitter = 0 cycles**.
+- **`sw/benchmarks/rt_ws2812b.s`** (`800 kHz` WS2812B at 100 MHz, `10 ns`/cycle, parallel `LANE=4X` `ADD_SAT` color math): **48 bits (2 LEDs)**, `6,041` total cycles, `T0H = 40` cycles (`400 ns`), `T1H = 80` cycles (`800 ns`), `period = 125` cycles (`1,250 ns`), **jitter = 0 cycles / 0 ns**.
+
+### 11.3 Engineering Trade-Offs & Known Limitations
+
+- **Wide 128-bit instruction fetch:** Uncompressed 128-bit bundles simplify decode and eliminate hardware dependency-check logic, at the cost of higher instruction-memory bandwidth and code size compared to compressed RISC-V ISAs.
+- **Software-defined control flow & lowering:** `tpef_to_mahoraga.py` currently has known lowering mismatches on `a1_intr` (`proto_manchester_hdlc`) and `a3_plain` (`emu_rv32i_guest`) in `adapt_suite.c`. Both are excluded from benchmark claims until the delay-slot relocation pass is reworked.
+- **Post-stall-fix OOC metrics pending:** Vivado 2024.1 OOC synthesis/P&R has not yet been re-run after the `v0.5.1` `stall_i` and `gcu_redirect` fixes; Section 10 OOC figures reflect pre-stall-fix RTL.
+- **Single-context `v0.5.1`:** No hardware MMU, atomic memory operations, or precise exception commit stage yet (`v1+` roadmap).

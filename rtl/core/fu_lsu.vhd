@@ -12,6 +12,7 @@ entity fu_lsu is
   port (
     clk_i      : in  std_logic;
     rst_i      : in  std_logic;
+    stall_i    : in  std_logic := '0';
     -- Transport bus operand/trigger ports
     addr_we_i  : in  std_logic;
     addr_i     : in  xlen_t;
@@ -109,7 +110,7 @@ begin
         rsp_opc_reg  <= (others => '0');
         rsp_boff_reg <= (others => '0');
         rdata_reg    <= (others => '0');
-      else
+      elsif stall_i = '0' then
         -- Latch new bus inputs
         if addr_we_i = '1' then
           base_reg <= addr_i;

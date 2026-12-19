@@ -1,0 +1,11 @@
+rtl/core/mahoraga_pkg.vhd
+rtl/core/rf_shared.vhd
+rtl/core/fu_alu_swar.vhd
+rtl/core/fu_shift_perm.vhd
+rtl/core/fu_mul_div.vhd
+rtl/core/fu_lsu.vhd
+rtl/core/fu_gcu.vhd
+rtl/core/mahoraga_core.vhd
+rtl/mem/mem_imem.vhd
+rtl/mem/mem_dmem_tdp.vhd
+rtl/soc/mahoraga_top_min.vhd

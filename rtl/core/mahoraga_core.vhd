@@ -602,6 +602,7 @@ begin
       port map (
         clk_i      => clk_i,
         rst_i      => rst_i,
+        stall_i    => stall_core,
         a_we_i     => alu_a_we(i),
         a_data_i   => alu_a_data(i),
         m_we_i     => alu_m_we(i),
@@ -624,6 +625,7 @@ begin
       port map (
         clk_i     => clk_i,
         rst_i     => rst_i,
+        stall_i   => stall_core,
         a_we_i    => shf_a_we,
         a_data_i  => shf_a_data,
         c_we_i    => shf_c_we,
@@ -644,6 +646,7 @@ begin
       port map (
         clk_i     => clk_i,
         rst_i     => rst_i,
+        stall_i   => stall_core,
         a_we_i    => mul_a_we,
         a_data_i  => mul_a_data,
         trig_we_i => mul_trig_we,
@@ -658,6 +661,7 @@ begin
       port map (
         clk_i      => clk_i,
         rst_i      => rst_i,
+        stall_i    => stall_core,
         addr_we_i  => lsu_addr_we(i),
         addr_i     => lsu_addr_d(i),
         wdata_we_i => lsu_wdata_we(i),

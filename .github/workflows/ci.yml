@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GHDL, Python, and C toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ghdl-gcc python3 gcc make
+
+      - name: Run lockstep regression tests
+        run: make test
+
+      - name: Run generic scaling sweep
+        run: make test-generics
+
+      - name: Run random backpressure stall stress tests
+        run: make test-stalls
+
+      - name: Run real-time zero-jitter timing tests
+        run: make test-realtime
+
+      - name: Verify host benchmark golden checksums
+        run: make bench-host

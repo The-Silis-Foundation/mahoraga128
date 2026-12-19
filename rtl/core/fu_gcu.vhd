@@ -166,7 +166,8 @@ begin
           err_sticky <= '1';
         end if;
 
-        -- Update architectural flags & native BOOL_RF
+        if stall_i = '0' then
+          -- Update architectural flags & native BOOL_RF
         flags_reg.event <= event_i;
         for i in N_ALU_SWAR-1 downto 0 loop
           if alu_fwe_i(i) = '1' then
@@ -274,6 +275,7 @@ begin
               null;
           end case;
         end if;
+        end if; -- stall_i = '0'
 
         -- Halt & PC / REPEAT progression
         if stall_i = '0' and halted_reg = '0' then

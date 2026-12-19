@@ -16,6 +16,7 @@ entity fu_alu_swar is
   port (
     clk_i      : in  std_logic;
     rst_i      : in  std_logic;
+    stall_i    : in  std_logic := '0';
     -- Input operand/trigger ports (from transport buses)
     a_we_i     : in  std_logic;
     a_data_i   : in  xlen_t;
@@ -223,7 +224,7 @@ begin
         f_c_reg   <= '0';
         f_any_reg <= '0';
         f_all_reg <= '0';
-      else
+      elsif stall_i = '0' then
         -- Stage 1: Register input operand/trigger ports
         if a_we_i = '1' then
           op_a_reg <= a_data_i;

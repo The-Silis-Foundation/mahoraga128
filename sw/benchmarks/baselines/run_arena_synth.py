@@ -124,14 +124,14 @@ def main() -> int:
 
     summary = {}
     for name, (pre_cmd, script) in jobs.items():
-        print(f"[arena-synth] Synthesizing {name} (xc7)...")
+        print(f"[eval-synth] Synthesizing {name} (xc7)...")
         log_f = ARENA_DIR / f"{name.lower()}.log"
         stat_f = ARENA_DIR / f"{name.lower()}_stat.json"
         try:
             log_txt = run_yosys_docker(script, log_f, pre_cmd=pre_cmd)
             summary[name] = parse_yosys_json_and_ltp(stat_f, log_txt)
         except subprocess.CalledProcessError as e:
-            print(f"[arena-synth] {name} failed: {e}")
+            print(f"[eval-synth] {name} failed: {e}")
             summary[name] = {"error": "ghdl-yosys-plugin internal error (elab-vhdl_expr.adb:1114 on neorv32_cfs.vhd)"}
 
     out_json = ARENA_DIR / "arena_synth_results.json"

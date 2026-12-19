@@ -1,6 +1,7 @@
 # =============================================================================
 # Mahoraga v0 Makefile
-# Targets: make test, make test-generics, make sim, make lint, make clean
+# Targets: make test, make test-generics, make test-stalls, make test-realtime,
+#          make eval-sim, make eval-synth, make sim, make lint, make clean
 # =============================================================================
 GHDL      ?= ghdl
 GHDL_STD  ?= --std=08 -frelaxed
@@ -15,7 +16,7 @@ WAVE_GHW  := $(BUILD_DIR)/tb_mahoraga.ghw
 
 TESTS     := test_smoke test_hardening
 
-.PHONY: all test test-generics compiler-gen compiler-check compiler-smoke compiler-bench bench-host arena-sim arena-synth sim lint clean
+.PHONY: all test test-generics test-stalls test-realtime compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
 
 all: test
 
@@ -88,11 +89,49 @@ bench-host: | $(BUILD_DIR)
 	gcc -std=c99 -O2 -Wall -Wextra -D__HOST_BENCH__ sw/benchmarks/bench_suite.c -o $(BUILD_DIR)/bench_host
 	./$(BUILD_DIR)/bench_host || true
 
-arena-sim:
-	python3 sw/benchmarks/arena/run_arena_sim.py
+test-stalls: lint
+	@for t in $(TESTS); do \
+		echo "=== Stall stress test: $$t (seed 0xACE1) ==="; \
+		python3 tools/asm/mahoraga_asm.py sw/tests/$$t.s -o $(BUILD_DIR)/$$t.hex || exit 1; \
+		$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga \
+			-gG_IMEM_FILE=$(BUILD_DIR)/$$t.hex -gG_TRACE_FILE=$(BUILD_DIR)/$${t}_ns.txt \
+			-gG_STALL_STRESS=false -gG_MAX_CYCLES=10000 || exit 1; \
+		$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga \
+			-gG_IMEM_FILE=$(BUILD_DIR)/$$t.hex -gG_TRACE_FILE=$(BUILD_DIR)/$${t}_st.txt \
+			-gG_STALL_STRESS=true -gG_STALL_SEED=44257 -gG_MAX_CYCLES=20000 || exit 1; \
+		python3 -c "a=[' '.join(l.split()[1:]) for l in open('$(BUILD_DIR)/$${t}_ns.txt') if 'VAL=1' in l]; b=[' '.join(l.split()[1:]) for l in open('$(BUILD_DIR)/$${t}_st.txt') if 'VAL=1' in l]; assert a==b, f'Stall mismatch in $$t ({len(a)} vs {len(b)})'; print(f'[stall-stress] $$t PASS ({len(a)} valid bundles identical)')"; \
+	done
+	@echo "=== Stall stress test: adapt_rv32i_emu (seeds 0xACE1 & 0x55AA) ==="
+	python3 tools/asm/mahoraga_asm.py sw/benchmarks/adapt_rv32i_emu.s -o $(BUILD_DIR)/adapt_rv32i_emu.hex
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/adapt_rv32i_emu.hex -gG_TRACE_FILE=$(BUILD_DIR)/emu_ns.txt \
+		-gG_STALL_STRESS=false -gG_MAX_CYCLES=100000
+	@for s in 44257 21930; do \
+		$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga \
+			-gG_IMEM_FILE=$(BUILD_DIR)/adapt_rv32i_emu.hex -gG_TRACE_FILE=$(BUILD_DIR)/emu_st_$${s}.txt \
+			-gG_STALL_STRESS=true -gG_STALL_SEED=$$s -gG_MAX_CYCLES=300000 || exit 1; \
+		python3 -c "a=[' '.join(l.split()[1:]) for l in open('$(BUILD_DIR)/emu_ns.txt') if 'VAL=1' in l]; b=[' '.join(l.split()[1:]) for l in open('$(BUILD_DIR)/emu_st_$${s}.txt') if 'VAL=1' in l]; assert a==b, f'Stall mismatch emu seed=$$s ({len(a)} vs {len(b)})'; print(f'[stall-stress] adapt_rv32i_emu seed=$$s PASS ({len(a)} valid bundles identical)')"; \
+	done
 
-arena-synth:
-	python3 sw/benchmarks/arena/run_arena_synth.py
+test-realtime: lint
+	@echo "=== Real-time zero-jitter test: VGA 640x480@60Hz (50 MHz) ==="
+	python3 tools/asm/mahoraga_asm.py sw/benchmarks/rt_vga_timing.s -o $(BUILD_DIR)/rt_vga.hex
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/rt_vga.hex -gG_TRACE_FILE=$(BUILD_DIR)/rt_vga_rtl.txt \
+		-gG_MAX_CYCLES=10000
+	python3 tools/check_realtime.py vga $(BUILD_DIR)/rt_vga_rtl.txt
+	@echo "=== Real-time zero-jitter test: WS2812B 800kHz (100 MHz) ==="
+	python3 tools/asm/mahoraga_asm.py sw/benchmarks/rt_ws2812b.s -o $(BUILD_DIR)/rt_ws2812b.hex
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/rt_ws2812b.hex -gG_TRACE_FILE=$(BUILD_DIR)/rt_ws2812b_rtl.txt \
+		-gG_MAX_CYCLES=10000
+	python3 tools/check_realtime.py ws2812b $(BUILD_DIR)/rt_ws2812b_rtl.txt
+
+eval-sim:
+	python3 sw/benchmarks/baselines/run_arena_sim.py
+
+eval-synth:
+	python3 sw/benchmarks/baselines/run_arena_synth.py
 
 clean:
 	rm -rf $(BUILD_DIR) *.ghw *.vcd work-obj08.cf __pycache__
