@@ -969,7 +969,112 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                             return False
         return True
 
-    # Pass B: Merge adjacent straight-line non-trigger bundles into the following bundle
+    # Pass B: Hazard-safe intra-basic-block peephole bundle compactor.
+    # Safely merges adjacent sparse bundles (including independent FU triggers and
+    # FU.RES/RDATA reads across distinct FUs) without ever crossing labels, branches,
+    # calls, or FU-latency boundaries.
+    def _fu_of(port: str) -> Optional[str]:
+        if "." in port:
+            return port.split(".", 1)[0].upper()
+        return None
+
+    def _can_merge_pair(idx: int, b0, b1, prev_opt) -> bool:
+        _, lane0, bm0, h0, _ = b0
+        _, lane1, bm1, h1, _ = b1
+        if h0 or h1 or not bm0 or not bm1:
+            return False
+        if is_tgt_bundle(b1):
+            return False
+        if prev_opt and any(
+            "GCU0.TRIG_JUMP" in m[2] or "GCU0.TRIG_CALL" in m[2] or "GCU0.TRIG_TBL_JUMP" in m[2]
+            for m in prev_opt[-1][2]
+        ):
+            return False
+        if any("GCU0.TRIG_" in m[2] for m in bm0):
+            return False
+        if any("GCU0.TRIG_" in m[2] for m in bm1):
+            return False
+        # Never merge if b0 contains a conditional guard that could depend on an earlier cycle
+        if any(m[0] in ("Z?", "NZ?", "ANY?") for m in bm0):
+            return False
+        # Never merge across two LSU memory operations in different cycles (preserves store/load order)
+        if (any(m[2].startswith("LSU") and ".TRIG_" in m[2] for m in bm0)
+                and any(m[2].startswith("LSU") and ".TRIG_" in m[2] for m in bm1)):
+            return False
+        # Never merge a bundle with a store trigger and a bundle reading/writing memory-dependent regs
+        if any(m[2].startswith("LSU") and "TRIG_ST_" in m[2] for m in bm0) and any(m[2].startswith("LSU") for m in bm1):
+            return False
+        if any(m[2].startswith("LSU") and "TRIG_ST_" in m[2] for m in bm1) and any(m[2].startswith("LSU") for m in bm0):
+            return False
+        # Never pull a b0 or b1 trigger closer to a downstream reader expecting latency `lat_x`
+        lat_map_c = {"ALU0": 2, "ALU1": 2, "SHIFT0": 2, "MUL0": 3, "LSU0": 3, "LSU1": 3, "GCU0": 2}
+        for b_mvs in (bm0, bm1):
+            t_fus = {_fu_of(m[2]) for m in b_mvs if ".TRIG_" in m[2]} - {None}
+            for fx in t_fus:
+                lat_x = 3 if any(m[2] == "SHIFT0.TRIG_PEXT" for m in b_mvs) and fx == "SHIFT0" else lat_map_c.get(fx, 2)
+                for ri in range(idx + 2, min(len(all_bundles), idx + 1 + lat_x)):
+                    if any(m[1].startswith(f"{fx}.") and (".RES" in m[1] or ".RDATA" in m[1] or ".CSR" in m[1]) for m in all_bundles[ri][2]):
+                        return False
+        if any(m[2].startswith("MUL0.TRIG_DIV") or m[2].startswith("MUL0.TRIG_REM") for m in bm0):
+            return False
+        if any(m[2].startswith("MUL0.TRIG_DIV") or m[2].startswith("MUL0.TRIG_REM") for m in bm1):
+            return False
+        if any(m[2] == "RF_IND" for m in bm0):
+            return False
+        if not (lane0 == lane1 or lane0 == "1X32" or lane1 == "1X32"):
+            return False
+        if not safe_to_shrink(all_bundles, idx, 1):
+            return False
+
+        w0 = {m[2] for m in bm0}
+        w1 = {m[2] for m in bm1}
+        r0 = {m[1] for m in bm0}
+        r1 = {m[1] for m in bm1}
+        # Never merge across RAW / WAW / WAR on any register or FU operand port
+        if (w0 & r1) or (w0 & w1) or (r0 & w1):
+            return False
+        # Never merge if b0 writes a guard used by b1
+        g1_b0 = any(m[0] in ("B0?", "NB0?") for m in bm1)
+        g1_b1 = any(m[0] in ("B1?", "NB1?") for m in bm1)
+        if ("B0" in w0 and g1_b0) or ("B1" in w0 and g1_b1):
+            return False
+        # Never merge if b0 triggers FU X and b1 reads X.RES/RDATA or writes X's operand or triggers X
+        trig_fu0 = {_fu_of(m[2]) for m in bm0 if ".TRIG_" in m[2]} - {None}
+        trig_fu1 = {_fu_of(m[2]) for m in bm1 if ".TRIG_" in m[2]} - {None}
+        if trig_fu0 & trig_fu1:
+            return False
+        for fx in trig_fu0:
+            if any(m[1].startswith(f"{fx}.") for m in bm1):
+                return False
+            if any(m[2].startswith(f"{fx}.") for m in bm1):
+                return False
+        # Never merge if b0 reads X.RES/RDATA/CSR and b1 triggers X
+        read_fu0 = {_fu_of(m[1]) for m in bm0 if (".RES" in m[1] or ".RDATA" in m[1] or ".CSR" in m[1])} - {None}
+        if read_fu0 & trig_fu1:
+            return False
+        # Pulling b1's FU.RES/RDATA read 1 cycle earlier must not violate an in-flight trigger
+        # Check against `prev_opt` (the actual post-merge indices emitted so far in this pass!).
+        read_fu1 = {_fu_of(m[1]) for m in bm1 if (".RES" in m[1] or ".RDATA" in m[1] or ".CSR" in m[1])} - {None}
+        if read_fu1:
+            lat_map_b = {"ALU0": 2, "ALU1": 2, "SHIFT0": 2, "MUL0": 3, "LSU0": 3, "LSU1": 3, "GCU0": 2}
+            cur_pos = len(prev_opt)
+            for ti in range(max(0, cur_pos - 3), cur_pos):
+                for _, _, md, _ in prev_opt[ti][2]:
+                    pfx = _fu_of(md)
+                    if pfx in read_fu1 and ".TRIG_" in md:
+                        lat = 3 if md == "SHIFT0.TRIG_PEXT" else lat_map_b[pfx]
+                        if cur_pos < ti + lat:
+                            return False
+        # Check physical ALU0/ALU1 flag update hazard: don't merge ALU trigger into bundle guarded on Z/NZ/ANY
+        if any(m[2].startswith("ALU") and ".TRIG_" in m[2] for m in bm0):
+            if any(m[0] in ("Z?", "NZ?", "ANY?") for m in bm1):
+                return False
+        # Verify physical bus/IMM/FMT/RF-port legality
+        merged_moves = bm0 + bm1
+        if not can_pack_bundle([(m[0], m[1], m[2]) for m in merged_moves]):
+            return False
+        return True
+
     changed = True
     while changed:
         changed = False
@@ -977,42 +1082,15 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
         i = 0
         while i < len(all_bundles):
             b = all_bundles[i]
-            if i + 1 < len(all_bundles):
+            if i + 1 < len(all_bundles) and _can_merge_pair(i, b, all_bundles[i + 1], opt_b):
                 b1 = all_bundles[i + 1]
-                _, lane0, bm0, h0, oids0 = b
-                lbl1, lane1, bm1, h1, oids1 = b1
-                prev_is_ctrl = i > 0 and any(
-                    "GCU0.TRIG_JUMP" in m[2] or "GCU0.TRIG_CALL" in m[2]
-                    for m in all_bundles[i - 1][2]
-                )
-                b0_is_ctrl_or_trig = any(
-                    is_trigger_dst(m[2]) or "GCU0.TRIG_" in m[2] for m in bm0
-                )
-                if (
-                    not h0 and not h1
-                    and bm0 and bm1
-                    and not is_tgt_bundle(b1)
-                    and not prev_is_ctrl
-                    and not b0_is_ctrl_or_trig
-                    and not any(".RES" in m[1] or ".RDATA" in m[1] or ".CSR" in m[1] for m in bm0)
-                    and not any(".RES" in m[1] or ".RDATA" in m[1] for m in bm1)
-                    and safe_to_shrink(all_bundles, i, 1)
-                    and (lane0 == lane1 or lane0 == "1X32" or lane1 == "1X32")
-                ):
-                    w0 = {m[2] for m in bm0}
-                    w1 = {m[2] for m in bm1}
-                    r1 = {m[1] for m in bm1}
-                    g1_b0 = any(m[0] in ("B0?", "NB0?") for m in bm1)
-                    g1_b1 = any(m[0] in ("B1?", "NB1?") for m in bm1)
-                    guard_haz = ("B0" in w0 and g1_b0) or ("B1" in w0 and g1_b1)
-                    if not guard_haz and not (w0 & r1) and not (w0 & w1):
-                        merged_moves = bm0 + bm1
-                        if can_pack_bundle([(m[0], m[1], m[2]) for m in merged_moves]):
-                            merged_lane = lane1 if lane0 == "1X32" else lane0
-                            opt_b.append((b[0], merged_lane, merged_moves, False, oids0 | oids1))
-                            i += 2
-                            changed = True
-                            continue
+                _, lane0, bm0, _, oids0 = b
+                _, lane1, bm1, _, oids1 = b1
+                merged_lane = lane1 if lane0 == "1X32" else lane0
+                opt_b.append((b[0], merged_lane, bm0 + bm1, False, oids0 | oids1))
+                i += 2
+                changed = True
+                continue
             opt_b.append(b)
             i += 1
         all_bundles = opt_b
