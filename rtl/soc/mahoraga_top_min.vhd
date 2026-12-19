@@ -19,7 +19,9 @@ entity mahoraga_top_min is
     G_RF_INDIRECT_EN : boolean := RF_INDIRECT_EN;
     G_SWAR_NIBBLE_EN : boolean := SWAR_NIBBLE_EN;
     G_ALU_LATENCY    : integer range 1 to 2 := 2;
-    G_PRIV_EN        : boolean := false
+    G_PRIV_EN        : boolean := false;
+    G_MMU_EN         : boolean := false;
+    G_TLB_ENTRIES    : integer := 16
   );
   port (
     clk_i       : in  std_logic;
@@ -104,7 +106,9 @@ begin
       G_RF_INDIRECT_EN => G_RF_INDIRECT_EN,
       G_SWAR_NIBBLE_EN => G_SWAR_NIBBLE_EN,
       G_ALU_LATENCY    => G_ALU_LATENCY,
-      G_PRIV_EN        => G_PRIV_EN
+      G_PRIV_EN        => G_PRIV_EN,
+      G_MMU_EN         => G_MMU_EN,
+      G_TLB_ENTRIES    => G_TLB_ENTRIES
     )
     port map (
       clk_i       => clk_i,

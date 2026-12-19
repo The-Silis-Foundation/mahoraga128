@@ -16,7 +16,9 @@ entity mahoraga_core is
     G_RF_INDIRECT_EN : boolean    := RF_INDIRECT_EN;
     G_SWAR_NIBBLE_EN : boolean    := SWAR_NIBBLE_EN;
     G_ALU_LATENCY    : integer range 1 to 2 := 2;
-    G_PRIV_EN        : boolean    := false
+    G_PRIV_EN        : boolean    := false;
+    G_MMU_EN         : boolean    := false;
+    G_TLB_ENTRIES    : integer    := 16
   );
   port (
     clk_i       : in  std_logic;
@@ -113,6 +115,25 @@ architecture rtl of mahoraga_core is
   signal gcu_sink_idx  : rf_idx_t  := (others => '0');
   signal gcu_trap_sq   : std_logic := '0';
   signal gcu_priv_mode : std_logic_vector(1 downto 0) := PRIV_M;
+  signal gcu_satp      : xlen_t := (others => '0');
+  signal gcu_sum       : std_logic := '0';
+  signal gcu_mxr       : std_logic := '0';
+  signal gcu_sfence    : std_logic := '0';
+  signal mmu_stall     : std_logic := '0';
+  signal mmu_ifault    : std_logic := '0';
+  signal mmu_ifaddr    : xlen_t := (others => '0');
+  signal mmu_dfault    : std_logic := '0';
+  signal mmu_dfwe      : std_logic := '0';
+  signal mmu_dfaddr    : xlen_t := (others => '0');
+  signal stall_ext     : std_logic;
+  signal virt_imem_req : imem_req_t;
+  signal lsu0_dmem_req : dmem_req_t;
+  signal phys_imem_req : imem_req_t;
+  signal phys_dmem0_req: dmem_req_t;
+  signal eff_ifault    : std_logic;
+  signal eff_ifaddr    : xlen_t;
+  signal eff_dfault    : std_logic;
+  signal eff_dfaddr    : xlen_t;
   signal rfw_we_eff    : std_logic_vector(0 to RF_WRITE_PORTS-1) := (others => '0');
   signal lsu_twe_eff   : std_logic_vector(0 to N_LSU-1) := (others => '0');
 
@@ -166,11 +187,52 @@ begin
   -- ---------------------------------------------------------------------------
   -- Stall, Memory Requests, and Debug Outputs
   -- ---------------------------------------------------------------------------
-  stall_core  <= '1' when (lsu_stall(0) = '1' or (N_LSU > 1 and lsu_stall(1) = '1') or imem_rsp_i.ready = '0') else '0';
+  -- Elaboration check: G_MMU_EN requires G_PRIV_EN
+  assert (not G_MMU_EN) or G_PRIV_EN
+    report "mahoraga_core: G_MMU_EN=true requires G_PRIV_EN=true"
+    severity failure;
+
+  stall_ext   <= '1' when (lsu_stall(0) = '1' or (N_LSU > 1 and lsu_stall(1) = '1') or imem_rsp_i.ready = '0') else '0';
+  stall_core  <= (stall_ext or mmu_stall) when G_MMU_EN else stall_ext;
   any_mem_err <= imem_rsp_i.err or lsu_err(0) or lsu_err(1);
 
-  imem_req_o.en   <= '1' when (rst_i = '0' and gcu_halted = '0' and stall_core = '0') else '0';
-  imem_req_o.addr <= gcu_pc_fetch;
+  virt_imem_req.en   <= '1' when (rst_i = '0' and gcu_halted = '0' and stall_ext = '0') else '0';
+  virt_imem_req.addr <= gcu_pc_fetch;
+  imem_req_o         <= phys_imem_req when G_MMU_EN else virt_imem_req;
+  dmem_req_o(0)      <= phys_dmem0_req when G_MMU_EN else lsu0_dmem_req;
+
+  eff_ifault <= (imem_fault_i or mmu_ifault) when G_MMU_EN else imem_fault_i;
+  eff_ifaddr <= mmu_ifaddr when (G_MMU_EN and mmu_ifault = '1') else gcu_pc_exec;
+  eff_dfault <= (dmem_fault_i or mmu_dfault) when G_MMU_EN else dmem_fault_i;
+  eff_dfaddr <= mmu_dfaddr when (G_MMU_EN and mmu_dfault = '1') else dmem_fault_addr_i;
+
+  gen_mmu : if G_MMU_EN generate
+    u_mmu : entity work.mmu_sv32
+      generic map (
+        G_TLB_ENTRIES => G_TLB_ENTRIES
+      )
+      port map (
+        clk_i             => clk_i,
+        rst_i             => rst_i,
+        satp_i            => gcu_satp,
+        priv_mode_i       => gcu_priv_mode,
+        mstatus_sum_i     => gcu_sum,
+        mstatus_mxr_i     => gcu_mxr,
+        sfence_i          => gcu_sfence,
+        mem_rdy_i         => (not stall_ext) and dmem_rsp_i(0).ready,
+        core_imem_req_i   => virt_imem_req,
+        core_dmem0_req_i  => lsu0_dmem_req,
+        dmem0_rsp_i       => dmem_rsp_i(0),
+        phys_imem_req_o   => phys_imem_req,
+        phys_dmem0_req_o  => phys_dmem0_req,
+        mmu_stall_o       => mmu_stall,
+        imem_fault_o      => mmu_ifault,
+        imem_fault_addr_o => mmu_ifaddr,
+        dmem_fault_o      => mmu_dfault,
+        dmem_fault_we_o   => mmu_dfwe,
+        dmem_fault_addr_o => mmu_dfaddr
+      );
+  end generate gen_mmu;
 
   active_inst <= rep_inst_reg when rep_act_reg = '1' else imem_rsp_i.rdata;
   bundle_val  <= if_valid_reg and (not gcu_redirect) and (not gcu_halted) and (not stall_core);
@@ -678,7 +740,28 @@ begin
       );
   end generate gen_mul;
 
-  gen_lsu : for i in 0 to N_LSU-1 generate
+  gen_lsu0 : if N_LSU > 0 generate
+    u_lsu0 : entity work.fu_lsu
+      port map (
+        clk_i      => clk_i,
+        rst_i      => rst_i,
+        stall_i    => stall_core,
+        addr_we_i  => lsu_addr_we(0),
+        addr_i     => lsu_addr_d(0),
+        wdata_we_i => lsu_wdata_we(0),
+        wdata_i    => lsu_wdata_d(0),
+        trig_we_i  => lsu_twe_eff(0),
+        trig_op_i  => lsu_trig_op(0),
+        trig_off_i => lsu_trig_off(0),
+        rdata_o    => lsu_rdata(0),
+        dmem_req_o => lsu0_dmem_req,
+        dmem_rsp_i => dmem_rsp_i(0),
+        stall_o    => lsu_stall(0),
+        err_o      => lsu_err(0)
+      );
+  end generate gen_lsu0;
+
+  gen_lsu : for i in 1 to N_LSU-1 generate
     u_lsu : entity work.fu_lsu
       port map (
         clk_i      => clk_i,
@@ -705,7 +788,8 @@ begin
         G_DIV_EN         => G_FU_DIV_EN,
         G_RF_INDIRECT_EN => G_RF_INDIRECT_EN,
         G_SWAR_NIBBLE_EN => G_SWAR_NIBBLE_EN,
-        G_PRIV_EN        => G_PRIV_EN
+        G_PRIV_EN        => G_PRIV_EN,
+        G_MMU_EN         => G_MMU_EN
       )
       port map (
         clk_i             => clk_i,
@@ -733,9 +817,11 @@ begin
         event_i           => event_i,
         irq_timer_i       => irq_timer_i,
         irq_ext_i         => irq_ext_i,
-        imem_fault_i      => imem_fault_i,
-        dmem_fault_i      => dmem_fault_i,
-        dmem_fault_addr_i => dmem_fault_addr_i,
+        imem_fault_i      => eff_ifault,
+        imem_fault_addr_i => eff_ifaddr,
+        dmem_fault_i      => eff_dfault,
+        dmem_fault_we_i   => mmu_dfwe,
+        dmem_fault_addr_i => eff_dfaddr,
         flags_o           => gcu_flags,
         pc_fetch_o        => gcu_pc_fetch,
         pc_exec_o         => gcu_pc_exec,
@@ -746,7 +832,11 @@ begin
         rf_sink_en_o      => gcu_sink_en,
         rf_sink_idx_o     => gcu_sink_idx,
         trap_squash_o     => gcu_trap_sq,
-        priv_mode_o       => gcu_priv_mode
+        priv_mode_o       => gcu_priv_mode,
+        satp_o            => gcu_satp,
+        mstatus_sum_o     => gcu_sum,
+        mstatus_mxr_o     => gcu_mxr,
+        sfence_o          => gcu_sfence
       );
   end generate gen_gcu;
 

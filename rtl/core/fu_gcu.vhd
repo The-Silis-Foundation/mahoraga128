@@ -13,7 +13,8 @@ entity fu_gcu is
     G_DIV_EN         : boolean := FU_DIV_EN;
     G_RF_INDIRECT_EN : boolean := RF_INDIRECT_EN;
     G_SWAR_NIBBLE_EN : boolean := SWAR_NIBBLE_EN;
-    G_PRIV_EN        : boolean := false
+    G_PRIV_EN        : boolean := false;
+    G_MMU_EN         : boolean := false
   );
   port (
     clk_i        : in  std_logic;
@@ -48,7 +49,9 @@ entity fu_gcu is
     irq_timer_i       : in  std_logic := '0';
     irq_ext_i         : in  std_logic := '0';
     imem_fault_i      : in  std_logic := '0';
+    imem_fault_addr_i : in  xlen_t := (others => '0');
     dmem_fault_i      : in  std_logic := '0';
+    dmem_fault_we_i   : in  std_logic := '0';
     dmem_fault_addr_i : in  xlen_t := (others => '0');
     -- Outputs to buses & fetch pipeline
     flags_o           : out flags_t;
@@ -61,7 +64,11 @@ entity fu_gcu is
     rf_sink_en_o      : out std_logic;
     rf_sink_idx_o     : out rf_idx_t;
     trap_squash_o     : out std_logic;
-    priv_mode_o       : out std_logic_vector(1 downto 0)
+    priv_mode_o       : out std_logic_vector(1 downto 0);
+    satp_o            : out xlen_t;
+    mstatus_sum_o     : out std_logic;
+    mstatus_mxr_o     : out std_logic;
+    sfence_o          : out std_logic
   );
 end entity fu_gcu;
 
@@ -116,6 +123,8 @@ architecture rtl of fu_gcu is
   signal scause_reg     : xlen_t := (others => '0');
   signal stval_reg      : xlen_t := (others => '0');
   signal sscratch_reg   : xlen_t := (others => '0');
+  signal satp_reg       : xlen_t := (others => '0');
+  signal sfence_reg     : std_logic := '0';
   signal trap_squash_c  : std_logic := '0';
   signal trap_to_s_c    : std_logic := '0';
   signal trap_cause_c   : natural range 0 to 15 := 0;
@@ -146,6 +155,7 @@ architecture rtl of fu_gcu is
     if FU_FPU_D_EN    then v(6) := '1'; end if;
     if FU_TIMED_IO_EN then v(7) := '1'; end if;
     if G_PRIV_EN      then v(8) := '1'; end if;
+    if G_MMU_EN       then v(9) := '1'; end if;
     v(15 downto 8) := std_logic_vector(to_unsigned(RF_NUM_REGS, 8));
     v(23 downto 16) := std_logic_vector(to_unsigned(N_GCU, 8));
     return std_logic_vector(resize(unsigned(v), XLEN));
@@ -164,6 +174,10 @@ begin
   rf_sink_idx_o <= rf_sink_idx_reg;
   trap_squash_o <= trap_squash_c when G_PRIV_EN else '0';
   priv_mode_o   <= priv_mode_reg when G_PRIV_EN else PRIV_M;
+  satp_o        <= satp_reg when G_MMU_EN else (others => '0');
+  mstatus_sum_o <= mstatus_reg(18) when G_PRIV_EN else '0';
+  mstatus_mxr_o <= mstatus_reg(19) when G_PRIV_EN else '0';
+  sfence_o      <= sfence_reg when G_MMU_EN else '0';
 
   -- Combinational precise-trap detection (active only when G_PRIV_EN = true)
   p_trap_eval : process (all)
@@ -188,14 +202,27 @@ begin
       -- 1. Synchronous traps (highest priority, precise squash of faulting bundle)
       if imem_fault_i = '1' then
         v_fire  := true;
-        v_cause := 0;
-        v_tval  := pc_exec_reg;
+        if G_MMU_EN then
+          v_cause := 12; -- Instruction page fault
+          v_tval  := imem_fault_addr_i;
+        else
+          v_cause := 0;
+          v_tval  := pc_exec_reg;
+        end if;
       elsif dmem_fault_i = '1' then
         v_fire  := true;
-        v_cause := 5; -- Load access fault (store fault also uses dmem_fault_i hook)
+        if G_MMU_EN then
+          if dmem_fault_we_i = '1' then
+            v_cause := 15; -- Store/AMO page fault
+          else
+            v_cause := 13; -- Load page fault
+          end if;
+        else
+          v_cause := 5;
+        end if;
         v_tval  := dmem_fault_addr_i;
       elsif trig_we_i = '1' and trig_op_i = GCU_OP_SYS then
-        if trig_b_i(1 downto 0) = "00" then -- ECALL
+        if trig_b_i(2 downto 0) = "000" then -- ECALL
           v_fire := true;
           if priv_mode_reg = PRIV_U then
             v_cause := 8;
@@ -204,15 +231,19 @@ begin
           else
             v_cause := 11;
           end if;
-        elsif trig_b_i(1 downto 0) = "01" then -- EBREAK
+        elsif trig_b_i(2 downto 0) = "001" then -- EBREAK
           v_fire  := true;
           v_cause := 3;
           v_tval  := pc_exec_reg;
-        elsif trig_b_i(1 downto 0) = "10" and priv_mode_reg /= PRIV_M then -- MRET priv violation
+        elsif trig_b_i(2 downto 0) = "010" and priv_mode_reg /= PRIV_M then -- MRET priv violation
           v_fire  := true;
           v_cause := 2;
           v_tval  := trig_b_i;
-        elsif trig_b_i(1 downto 0) = "11" and priv_mode_reg = PRIV_U then -- SRET priv violation
+        elsif trig_b_i(2 downto 0) = "011" and priv_mode_reg = PRIV_U then -- SRET priv violation
+          v_fire  := true;
+          v_cause := 2;
+          v_tval  := trig_b_i;
+        elsif trig_b_i(2 downto 0) = "100" and priv_mode_reg = PRIV_U then -- SFENCE.VMA priv violation
           v_fire  := true;
           v_cause := 2;
           v_tval  := trig_b_i;
@@ -298,6 +329,8 @@ begin
         scause_reg     <= (others => '0');
         stval_reg      <= (others => '0');
         sscratch_reg   <= (others => '0');
+        satp_reg       <= (others => '0');
+        sfence_reg     <= '0';
       else
         -- Latch sticky diagnostics
         if lsu_wcoll_i = '1' then
@@ -329,9 +362,10 @@ begin
           op_a_reg <= a_data_i;
         end if;
 
-        -- Default clear redirect pulse
+        -- Default clear redirect & sfence pulses
         redir_pend_reg <= '0';
         tbl_jump_pend  <= '0';
+        sfence_reg     <= '0';
         v_trig_br      := false;
         v_target       := trig_b_i;
 
@@ -460,6 +494,8 @@ begin
                   if G_PRIV_EN then csr_rdata_reg <= stval_reg; else csr_rdata_reg <= (others => '0'); end if;
                 when CSR_SSCRATCH_ADDR =>
                   if G_PRIV_EN then csr_rdata_reg <= sscratch_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_SATP_ADDR =>
+                  if G_MMU_EN then csr_rdata_reg <= satp_reg; else csr_rdata_reg <= (others => '0'); end if;
                 when others =>
                   csr_rdata_reg <= (others => '0');
               end case;
@@ -497,13 +533,14 @@ begin
                   when CSR_SCAUSE_ADDR   => scause_reg   <= op_a_reg;
                   when CSR_STVAL_ADDR    => stval_reg    <= op_a_reg;
                   when CSR_SSCRATCH_ADDR => sscratch_reg <= op_a_reg;
+                  when CSR_SATP_ADDR     => if G_MMU_EN then satp_reg <= op_a_reg; end if;
                   when others => null;
                 end case;
               end if;
 
             when GCU_OP_SYS =>
               if G_PRIV_EN then
-                if trig_b_i(1 downto 0) = "10" and priv_mode_reg = PRIV_M then -- MRET
+                if trig_b_i(2 downto 0) = "010" and priv_mode_reg = PRIV_M then -- MRET
                   v_target       := mepc_reg;
                   priv_mode_reg  <= mstatus_reg(12 downto 11);
                   mstatus_reg(3) <= mstatus_reg(7); -- MIE <= MPIE
@@ -512,7 +549,7 @@ begin
                   redir_pend_reg <= '1';
                   redir_pc_reg   <= v_target;
                   v_trig_br      := true;
-                elsif trig_b_i(1 downto 0) = "11" and priv_mode_reg /= PRIV_U then -- SRET
+                elsif trig_b_i(2 downto 0) = "011" and priv_mode_reg /= PRIV_U then -- SRET
                   v_target       := sepc_reg;
                   priv_mode_reg  <= '0' & mstatus_reg(8);
                   mstatus_reg(1) <= mstatus_reg(5); -- SIE <= SPIE
@@ -521,6 +558,8 @@ begin
                   redir_pend_reg <= '1';
                   redir_pc_reg   <= v_target;
                   v_trig_br      := true;
+                elsif G_MMU_EN and trig_b_i(2 downto 0) = "100" and priv_mode_reg /= PRIV_U then -- SFENCE.VMA
+                  sfence_reg <= '1';
                 end if;
               end if;
 

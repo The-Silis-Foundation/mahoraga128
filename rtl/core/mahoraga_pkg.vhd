@@ -134,6 +134,7 @@ package mahoraga_pkg is
   constant CSR_SCAUSE_ADDR   : natural := 16#53#;
   constant CSR_STVAL_ADDR    : natural := 16#54#;
   constant CSR_SSCRATCH_ADDR : natural := 16#55#;
+  constant CSR_SATP_ADDR     : natural := 16#56#;
 
   constant LANE_1X : lane_mode_t := "00";
   constant LANE_2X : lane_mode_t := "01";

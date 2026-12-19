@@ -19,6 +19,8 @@ entity tb_mahoraga is
     G_STALL_SEED   : natural := 16#ACE1#;
     G_ALU_LATENCY  : integer range 1 to 2 := 2;
     G_PRIV_EN      : boolean := false;
+    G_MMU_EN       : boolean := false;
+    G_TLB_ENTRIES  : integer := 16;
     G_FAULT_PC     : natural := 16#7FFFFFFF#;
     G_IRQ_PC       : natural := 16#7FFFFFFF#
   );
@@ -95,7 +97,9 @@ begin
         IMEM_INIT_FILE => G_IMEM_FILE,
         DMEM_INIT_FILE => G_DMEM_FILE,
         G_ALU_LATENCY  => G_ALU_LATENCY,
-        G_PRIV_EN      => G_PRIV_EN
+        G_PRIV_EN      => G_PRIV_EN,
+        G_MMU_EN       => G_MMU_EN,
+        G_TLB_ENTRIES  => G_TLB_ENTRIES
       )
       port map (
         clk_i             => clk,
@@ -190,7 +194,9 @@ begin
         IMEM_ADDR_W   => G_IMEM_ADDR_W,
         DMEM_ADDR_W   => 12,
         G_ALU_LATENCY => G_ALU_LATENCY,
-        G_PRIV_EN     => G_PRIV_EN
+        G_PRIV_EN     => G_PRIV_EN,
+        G_MMU_EN      => G_MMU_EN,
+        G_TLB_ENTRIES => G_TLB_ENTRIES
       )
       port map (
         clk_i             => clk,

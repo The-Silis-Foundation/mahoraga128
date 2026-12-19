@@ -6,6 +6,7 @@ rtl/core/fu_shift_perm.vhd
 rtl/core/fu_mul_div.vhd
 rtl/core/fu_lsu.vhd
 rtl/core/fu_gcu.vhd
+rtl/core/mmu_sv32.vhd
 rtl/core/mahoraga_core.vhd
 rtl/mem/mem_imem.vhd
 rtl/mem/mem_dmem_tdp.vhd
