@@ -1080,6 +1080,31 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
         print(f"[tpef_to_mahoraga] Wrote {len(words)} DMEM words -> {out_dmem}")
 
 
+def validate_arch_on_s(out_s: Path, arch_path: Path) -> None:
+    import json as _json
+    cfg = _json.loads(arch_path.read_text())
+    alu_n = int(cfg.get("alu_count", cfg.get("N_ALU_SWAR", 2)))
+    lsu_n = int(cfg.get("lsu_count", cfg.get("N_LSU", 2)))
+    shf_n = int(cfg.get("shift_count", cfg.get("N_SHIFT_PERM", 1)))
+    mul_n = int(cfg.get("mul_count", cfg.get("N_MUL_DIV", 1)))
+    div_en = bool(cfg.get("div_en", cfg.get("FU_DIV_EN", True)))
+    txt = out_s.read_text()
+    for ln_no, raw in enumerate(txt.splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line or line.endswith(":"):
+            continue
+        if alu_n < 2 and "ALU1." in line:
+            raise RuntimeError(f"archfile forbids ALU1 (alu_count={alu_n}) at {out_s}:{ln_no}: {line}")
+        if lsu_n < 2 and "LSU1." in line:
+            raise RuntimeError(f"archfile forbids LSU1 (lsu_count={lsu_n}) at {out_s}:{ln_no}: {line}")
+        if shf_n == 0 and "SHIFT0." in line:
+            raise RuntimeError(f"archfile forbids SHIFT0 (shift_count=0) at {out_s}:{ln_no}: {line}")
+        if mul_n == 0 and "MUL0." in line:
+            raise RuntimeError(f"archfile forbids MUL0 (mul_count=0) at {out_s}:{ln_no}: {line}")
+        if (not div_en) and any(op in line for op in ("TRIG_DIV", "TRIG_REM")):
+            raise RuntimeError(f"archfile forbids DIV/REM (div_en=false) at {out_s}:{ln_no}: {line}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Lower OpenASIP .tpef to Mahoraga v0.4 .s + DMEM .hex")
     ap.add_argument("tpef", type=Path, help="Input .tpef file")
@@ -1087,9 +1112,12 @@ def main() -> int:
     ap.add_argument("-o", "--output", type=Path, required=True, help="Output Mahoraga .s path")
     ap.add_argument("--dmem", type=Path, default=None, help="Optional output DMEM .hex path")
     ap.add_argument("--pc-map", type=Path, default=None, help="Optional output JSON mapping TPEF PC -> L_<bundle>")
+    ap.add_argument("--archfile", type=Path, default=None, help="Optional arch_resolved.json to validate FU/op constraints")
     args = ap.parse_args()
 
     lower_tpef(args.tpef, args.adf, args.output, args.dmem, args.pc_map)
+    if args.archfile is not None:
+        validate_arch_on_s(args.output, args.archfile)
     return 0
 
 

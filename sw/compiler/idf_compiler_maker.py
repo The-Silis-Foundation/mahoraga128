@@ -149,8 +149,8 @@ def build_adf_xml(cfg: Dict[str, Any]) -> ET.Element:
         add_sock(f"S_RFR{p}", False, bus_names)
     if cfg["RF_WRITE_PORTS"] >= 2:
         add_sock("S_RFW1", True, bus_names)
-    add_sock("S_BOOL_R0", False, ["BUS3", "BUS7"])
-    add_sock("S_BOOL_W0", True, ["BUS0", "BUS1", "BUS2", "BUS6"])
+    add_sock("S_BOOL_R0", False, [b for b in ("BUS3", "BUS7") if b in bus_names] or [bus_names[-1]])
+    add_sock("S_BOOL_W0", True, [b for b in ("BUS0", "BUS1", "BUS2", "BUS6") if b in bus_names] or [bus_names[0]])
     add_sock("S_IMM_OUT", False, bus_names)
     for i in range(cfg["N_ALU_SWAR"]):
         add_sock(f"S_ALU{i}_in1", True, bus_names)
@@ -371,14 +371,68 @@ def build_idf_xml(cfg: Dict[str, Any]) -> ET.Element:
     return root
 
 
-def generate_all(out_dir: Path, pkg_vhd: Path = PKG_VHD) -> Dict[str, Any]:
-    cfg = parse_mahoraga_pkg(pkg_vhd)
+def normalize_arch_cfg(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Accept either VHDL-style keys (NUM_BUSES, N_ALU_SWAR, ...) or arch JSON keys (bus_count, alu_count, ...)."""
+    def pick(vhd_key: str, json_key: str, default: Any) -> Any:
+        if json_key in raw:
+            return raw[json_key]
+        if vhd_key in raw:
+            return raw[vhd_key]
+        return default
+
+    rf_a_size = int(raw.get("rf_a_size", int(pick("RF_NUM_REGS", "rf_num_regs", 64)) // 2))
+    rf_b_size = int(raw.get("rf_b_size", int(pick("RF_NUM_REGS", "rf_num_regs", 64)) // 2))
+    rf_num = rf_a_size + rf_b_size
+    bool_rf_size = int(raw.get("bool_rf_size", 2))
+    bus_count = int(pick("NUM_BUSES", "bus_count", 8))
+    alu_count = int(pick("N_ALU_SWAR", "alu_count", 2))
+    lsu_count = int(pick("N_LSU", "lsu_count", 2))
+    shift_count = int(pick("N_SHIFT_PERM", "shift_count", 1))
+    mul_count = int(pick("N_MUL_DIV", "mul_count", 1))
+    xlen = int(pick("XLEN", "xlen", 32))
+    div_en = bool(pick("FU_DIV_EN", "div_en", True)) if mul_count > 0 else False
+    rf_ind_en = bool(pick("RF_INDIRECT_EN", "rf_indirect_en", True))
+    return {
+        # VHDL-style keys (backward compatible)
+        "XLEN": xlen,
+        "NUM_BUSES": bus_count,
+        "RF_NUM_REGS": rf_num,
+        "RF_READ_PORTS": int(pick("RF_READ_PORTS", "rf_read_ports", 4 if rf_b_size > 0 else 2)),
+        "RF_WRITE_PORTS": int(pick("RF_WRITE_PORTS", "rf_write_ports", 2 if rf_b_size > 0 else 1)),
+        "N_ALU_SWAR": alu_count,
+        "N_LSU": lsu_count,
+        "N_SHIFT_PERM": shift_count,
+        "N_MUL_DIV": mul_count,
+        "FU_DIV_EN": div_en,
+        "SWAR_NIBBLE_EN": bool(pick("SWAR_NIBBLE_EN", "swar_nibble_en", False)),
+        "RF_INDIRECT_EN": rf_ind_en,
+        "FU_AMO_EN": bool(pick("FU_AMO_EN", "fu_amo_en", False)),
+        "FU_FPU_F_EN": bool(pick("FU_FPU_F_EN", "fu_fpu_f_en", False)),
+        "FU_FPU_D_EN": bool(pick("FU_FPU_D_EN", "fu_fpu_d_en", False)),
+        # Unified archfile JSON keys
+        "bus_count": bus_count,
+        "alu_count": alu_count,
+        "lsu_count": lsu_count,
+        "shift_count": shift_count,
+        "mul_count": mul_count,
+        "xlen": xlen,
+        "div_en": div_en,
+        "rf_indirect_en": rf_ind_en,
+        "rf_a_size": rf_a_size,
+        "rf_b_size": rf_b_size,
+        "bool_rf_size": bool_rf_size,
+    }
+
+
+def generate_from_cfg(raw_cfg: Dict[str, Any], out_dir: Path, source_label: str = "arch-config") -> Dict[str, Any]:
+    cfg = normalize_arch_cfg(raw_cfg)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     opp_path = out_dir / "mahoraga.opp"
     adf_path = out_dir / "mahoraga.adf"
     idf_path = out_dir / "mahoraga.idf"
     json_path = out_dir / "mahoraga_config.json"
+    arch_path = out_dir / "arch_resolved.json"
 
     for path, elem in [
         (opp_path, build_opp_xml(cfg)),
@@ -389,14 +443,21 @@ def generate_all(out_dir: Path, pkg_vhd: Path = PKG_VHD) -> Dict[str, Any]:
         ET.parse(path)  # Validate XML well-formedness
 
     json_path.write_text(json.dumps(cfg, indent=2) + "\n")
-    print(f"[idf_compiler_maker] Parsed {pkg_vhd}")
+    arch_path.write_text(json.dumps(cfg, indent=2) + "\n")
+    print(f"[idf_compiler_maker] Parsed {source_label}")
     print(f"[idf_compiler_maker] Generated {opp_path}, {adf_path}, {idf_path}, {json_path}")
     return cfg
+
+
+def generate_all(out_dir: Path, pkg_vhd: Path = PKG_VHD) -> Dict[str, Any]:
+    cfg = parse_mahoraga_pkg(pkg_vhd)
+    return generate_from_cfg(cfg, out_dir, str(pkg_vhd))
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Mahoraga v0 OpenASIP Compiler Bridge")
     ap.add_argument("--gen-only", action="store_true", help="Generate and validate .adf/.opp/.idf/.json")
+    ap.add_argument("--archfile", type=Path, default=None, help="Optional arch JSON file (bypasses VHDL scraping)")
     ap.add_argument("--pkg-vhd", type=Path, default=PKG_VHD, help="Override mahoraga_pkg.vhd path")
     ap.add_argument("--out-dir", type=Path, default=OUT_DIR, help="Override output directory")
     ap.add_argument("--compile", nargs="+", metavar="SRC", help="Compile C/C++ sources via OpenASIP tcecc")
@@ -406,7 +467,10 @@ def main() -> int:
     ap.add_argument("--intrinsics", action="store_true", help="Define __MAHORAGA__=1 for mahoraga_intrinsics.h")
     args = ap.parse_args()
 
-    generate_all(args.out_dir, args.pkg_vhd)
+    if args.archfile is not None:
+        generate_from_cfg(json.loads(args.archfile.read_text()), args.out_dir, str(args.archfile))
+    else:
+        generate_all(args.out_dir, args.pkg_vhd)
 
     if args.gen_only and not args.compile and not args.rv32_compile:
         return 0
@@ -429,7 +493,7 @@ def main() -> int:
             cmd.append("tcecc")
         cmd += [
             "--little-endian",
-            "-a", str(OUT_DIR / "mahoraga.adf"),
+            "-a", str(args.out_dir / "mahoraga.adf"),
             *(["-D__MAHORAGA__=1"] if args.intrinsics else []),
             "-I", str(Path(__file__).resolve().parent),
             *(["-O3"] if args.O3 else ["-O2"]),

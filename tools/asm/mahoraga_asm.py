@@ -408,14 +408,44 @@ def assemble_lines(lines: List[str]) -> List[int]:
     return machine_words
 
 
+def validate_lines_against_arch(lines: List[str], arch_path: Path) -> None:
+    import json
+    cfg = json.loads(arch_path.read_text())
+    alu_n = int(cfg.get("alu_count", cfg.get("N_ALU_SWAR", 2)))
+    lsu_n = int(cfg.get("lsu_count", cfg.get("N_LSU", 2)))
+    shf_n = int(cfg.get("shift_count", cfg.get("N_SHIFT_PERM", 1)))
+    mul_n = int(cfg.get("mul_count", cfg.get("N_MUL_DIV", 1)))
+    div_en = bool(cfg.get("div_en", cfg.get("FU_DIV_EN", True)))
+    bus_n = int(cfg.get("bus_count", cfg.get("NUM_BUSES", 8)))
+    if bus_n > 8:
+        raise ValueError(f"archfile bus_count={bus_n} exceeds 128-bit encoding max of 8 buses")
+    for lineno, raw in enumerate(lines, 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line or line.endswith(":"):
+            continue
+        if alu_n < 2 and "ALU1." in line:
+            raise ValueError(f"Line {lineno}: archfile forbids ALU1 (alu_count={alu_n}): {line}")
+        if lsu_n < 2 and "LSU1." in line:
+            raise ValueError(f"Line {lineno}: archfile forbids LSU1 (lsu_count={lsu_n}): {line}")
+        if shf_n == 0 and "SHIFT0." in line:
+            raise ValueError(f"Line {lineno}: archfile forbids SHIFT0 (shift_count=0): {line}")
+        if mul_n == 0 and "MUL0." in line:
+            raise ValueError(f"Line {lineno}: archfile forbids MUL0 (mul_count=0): {line}")
+        if (not div_en) and any(op in line for op in ("TRIG_DIV", "TRIG_REM")):
+            raise ValueError(f"Line {lineno}: archfile forbids DIV/REM (div_en=false): {line}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Mahoraga v0 128-bit TTA-SWAR Assembler")
     ap.add_argument("input", type=Path, help="Input .s assembly file")
     ap.add_argument("-o", "--output", type=Path, required=True, help="Output .hex file")
     ap.add_argument("--bin", type=Path, default=None, help="Optional raw binary output")
+    ap.add_argument("--archfile", type=Path, default=None, help="Optional arch_resolved.json to validate FU/bus limits")
     args = ap.parse_args()
 
     lines = args.input.read_text().splitlines()
+    if args.archfile is not None:
+        validate_lines_against_arch(lines, args.archfile)
     words = assemble_lines(lines)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -837,7 +837,13 @@ def main() -> int:
     ap.add_argument("--max-cycles", type=int, default=2000, help="Max simulation cycles")
     ap.add_argument("--imem-depth", type=int, default=1024, help="IMEM depth in bundles")
     ap.add_argument("--profile", action="store_true", help="Print bus/FU utilization heatmap")
+    ap.add_argument("--archfile", type=Path, default=None, help="Optional arch_resolved.json to verify FU/bus usage")
     args = ap.parse_args()
+
+    arch_cfg = None
+    if args.archfile is not None:
+        import json
+        arch_cfg = json.loads(args.archfile.read_text())
 
     words = [int(line.strip(), 16) for line in args.imem_hex.read_text().splitlines() if line.strip()]
     sim = MahoragaGoldenSim(words, imem_depth=max(args.imem_depth, len(words) + 16))
@@ -869,6 +875,20 @@ def main() -> int:
               f"BOOL={100.0*sim.prof['bool_rf']/cyc_cnt:4.1f}% RF_IND={sim.prof['rf_ind']} REPEAT={sim.prof['repeat']}")
         top_ops = sorted(sim.prof["ops"].items(), key=lambda kv: -kv[1])[:10]
         print("  TOP OP: " + ", ".join(f"{k}:{v}" for k, v in top_ops))
+    if arch_cfg is not None:
+        alu_n = int(arch_cfg.get("alu_count", arch_cfg.get("N_ALU_SWAR", 2)))
+        lsu_n = int(arch_cfg.get("lsu_count", arch_cfg.get("N_LSU", 2)))
+        mul_n = int(arch_cfg.get("mul_count", arch_cfg.get("N_MUL_DIV", 1)))
+        violations = []
+        if alu_n < 2 and sim.prof["fu"].get("ALU1", 0) > 0:
+            violations.append(f"ALU1 used {sim.prof['fu']['ALU1']}x (alu_count={alu_n})")
+        if lsu_n < 2 and sim.prof["fu"].get("LSU1", 0) > 0:
+            violations.append(f"LSU1 used {sim.prof['fu']['LSU1']}x (lsu_count={lsu_n})")
+        if mul_n == 0 and sim.prof["fu"].get("MUL0", 0) > 0:
+            violations.append(f"MUL0 used {sim.prof['fu']['MUL0']}x (mul_count=0)")
+        if violations:
+            print("[mahoraga_sim] ARCH VIOLATION: " + "; ".join(violations), file=sys.stderr)
+            return 2
     return 0 if sim.halted else 1
 
 
