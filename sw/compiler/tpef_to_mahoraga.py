@@ -201,6 +201,47 @@ def reorder_delay_slots(instructions: List[Dict], label_to_idx: Dict[str, int]) 
             ds_ins = out[i + 1]
             non_ctrl = [m for m in ctrl_ins["moves"] if not is_ctrl_move(m[2])]
             only_ctrl = [m for m in ctrl_ins["moves"] if is_ctrl_move(m[2])]
+            ctrl_bool_guards = {
+                m[0].lstrip("?!").upper()
+                for m in only_ctrl
+                if m[0] is not None and "BOOL_RF." in m[0].upper()
+            }
+            ds_bool_pre_ctrl = []
+            snap_setup = []
+            ds_bool_after = []
+            if ctrl_bool_guards:
+                moved_bool = [m for m in non_ctrl if m[2].upper() in ctrl_bool_guards]
+                if moved_bool:
+                    non_ctrl = [m for m in non_ctrl if m[2].upper() not in ctrl_bool_guards]
+                    only_ctrl = moved_bool + only_ctrl
+                moved_ds_bool = [m for m in ds_ins["moves"] if m[2].upper() in ctrl_bool_guards]
+                if moved_ds_bool:
+                    ds_ins = {
+                        "orig_idx": ds_ins["orig_idx"],
+                        "labels": ds_ins["labels"],
+                        "proc": ds_ins["proc"],
+                        "moves": [m for m in ds_ins["moves"] if m[2].upper() not in ctrl_bool_guards],
+                    }
+                    # Snapshot jump guard (B0 or B1) into the other free BOOL_RF slot so
+                    # moved_ds_bool executes BEFORE the jump (seen on both taken & fall-through paths).
+                    bw = next(iter(ctrl_bool_guards)) if len(ctrl_bool_guards) == 1 else None
+                    snap = ("BOOL_RF.1" if bw == "BOOL_RF.0" else "BOOL_RF.0") if bw else None
+                    snap_busy = (snap is None) or any(
+                        (g is not None and g.lstrip("?!").upper() == snap)
+                        or s.upper() == snap
+                        or d.upper() == snap
+                        for m_list in (ctrl_ins["moves"], ds_ins["moves"], moved_ds_bool)
+                        for g, s, d in m_list
+                    )
+                    if not snap_busy:
+                        snap_setup = [[(None, "0", snap)], [(f"?{bw}", "1", snap)]]
+                        ds_bool_pre_ctrl = moved_ds_bool
+                        only_ctrl = [
+                            (f"{g[0]}{snap}" if (g is not None and g.lstrip("?!").upper() == bw) else g, s, d)
+                            for g, s, d in only_ctrl
+                        ]
+                    else:
+                        ds_bool_after = moved_ds_bool
             if non_ctrl:
                 # Keep non-control moves at exact original cycle T, then ds_ins at T+1, then jump/call at T+2
                 out_final.append({
@@ -211,6 +252,10 @@ def reorder_delay_slots(instructions: List[Dict], label_to_idx: Dict[str, int]) 
                 })
                 if ds_ins["moves"]:
                     out_final.append(ds_ins)
+                for sm in snap_setup:
+                    out_final.append({"orig_idx": None, "labels": [], "proc": ctrl_ins["proc"], "moves": sm})
+                if ds_bool_pre_ctrl:
+                    out_final.append({"orig_idx": None, "labels": [], "proc": ctrl_ins["proc"], "moves": ds_bool_pre_ctrl})
                 out_final.append({
                     "orig_idx": None,
                     "labels": [],
@@ -239,7 +284,28 @@ def reorder_delay_slots(instructions: List[Dict], label_to_idx: Dict[str, int]) 
                     ctrl_ins["orig_idx"] = None
                     ctrl_ins["labels"] = []
                     out_final.append(ds_ins)
-                out_final.append(ctrl_ins)
+                for sm in snap_setup:
+                    out_final.append({
+                        "orig_idx": ctrl_ins["orig_idx"],
+                        "labels": ctrl_ins["labels"],
+                        "proc": ctrl_ins["proc"],
+                        "moves": sm,
+                    })
+                    ctrl_ins["orig_idx"] = None
+                    ctrl_ins["labels"] = []
+                if ds_bool_pre_ctrl:
+                    out_final.append({
+                        "orig_idx": None,
+                        "labels": [],
+                        "proc": ctrl_ins["proc"],
+                        "moves": ds_bool_pre_ctrl,
+                    })
+                out_final.append({
+                    "orig_idx": ctrl_ins["orig_idx"],
+                    "labels": ctrl_ins["labels"],
+                    "proc": ctrl_ins["proc"],
+                    "moves": only_ctrl,
+                })
             # Every Mahoraga JUMP/CALL has a 1-cycle delay slot; append a NOP delay slot
             # since ds_ins was hoisted before ctrl_ins so the next block is never
             # accidentally executed as the delay slot.
@@ -247,7 +313,7 @@ def reorder_delay_slots(instructions: List[Dict], label_to_idx: Dict[str, int]) 
                 "orig_idx": None,
                 "labels": [],
                 "proc": ctrl_ins["proc"],
-                "moves": [],
+                "moves": ds_bool_after,
             })
             i += 2
             continue
@@ -737,7 +803,7 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                     ms == bw or (g is not None and bw in g.upper().replace("BOOL_RF.0", "B0").replace("BOOL_RF.1", "B1"))
                     for g, ms, _, _, _ in mapped
                 )
-                if writes_bw and reads_bw:
+                if writes_bw and reads_bw and len(mapped) > 1:
                     bool_war_set.add(bw)
             post_bool_writes: List[Tuple[Optional[str], str, str, Optional[str], Optional[str]]] = []
             if bool_war_set:
@@ -755,12 +821,12 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                         remapped.append((g, ms, md, lane, tref))
                 mapped = remapped
 
-            has_guards = any(x[0] is not None for x in mapped)
+            will_split = bool(war_map or pre_spills or bool_war_set) or len(pack_cycle_moves(pre_spills + mapped)) > 1
             for g, ms, md, lane, tref in mapped:
                 is_fu_read = (".RES" in ms or ".RDATA" in ms) and ms not in spill_regs_used
                 if is_fu_read and g is None and not is_trigger_dst(md):
                     early_bundles_moves.append((None, ms, md, lane, tref))
-                elif is_fu_read and g is not None and (pre_spills or has_guards):
+                elif is_fu_read and will_split:
                     if ms not in saved_fu_map:
                         sreg = f"r{save_idx}"
                         save_idx -= 1
@@ -770,7 +836,7 @@ def lower_tpef(tpef_path: Path, adf_path: Path, out_s: Path, out_dmem: Optional[
                 else:
                     new_mapped.append((g, ms, md, lane, tref))
 
-            if early_bundles_moves and (war_map or pre_spills or bool_war_set):
+            if early_bundles_moves and will_split:
                 early_packed = pack_cycle_moves(early_bundles_moves)
                 for p_idx, (lane, b_moves) in enumerate(early_packed):
                     emit_bundle(pre_labels if p_idx == 0 else [], lane, b_moves, False, cur_oids)

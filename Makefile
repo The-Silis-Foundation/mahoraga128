@@ -16,7 +16,7 @@ WAVE_GHW  := $(BUILD_DIR)/tb_mahoraga.ghw
 
 TESTS     := test_smoke test_hardening
 
-.PHONY: all test test-generics test-stalls test-realtime compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
+.PHONY: all test test-generics test-stalls test-realtime test-verif compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
 
 all: test
 
@@ -126,6 +126,9 @@ test-realtime: lint
 		-gG_IMEM_FILE=$(BUILD_DIR)/rt_ws2812b.hex -gG_TRACE_FILE=$(BUILD_DIR)/rt_ws2812b_rtl.txt \
 		-gG_MAX_CYCLES=10000
 	python3 tools/check_realtime.py ws2812b $(BUILD_DIR)/rt_ws2812b_rtl.txt
+
+test-verif: lint
+	python3 tools/verif/mahoraga_crv.py --seeds 20 --blocks 44
 
 eval-sim:
 	python3 sw/benchmarks/baselines/run_arena_sim.py

@@ -551,7 +551,24 @@ class MahoragaGoldenSim:
                     else:
                         res = u32(oa >> (ob & 0x1F))
                 elif opc == "SRA":
-                    res = u32(s32(oa) >> (ob & 0x1F))
+                    if sl == 1:
+                        sh = ob & 0xF
+                        res = 0
+                        for k in range(2):
+                            lv = (oa >> (k * 16)) & 0xFFFF
+                            if lv & 0x8000:
+                                lv -= 0x10000
+                            res |= ((lv >> sh) & 0xFFFF) << (k * 16)
+                    elif sl == 2:
+                        sh = ob & 0x7
+                        res = 0
+                        for k in range(4):
+                            lv = (oa >> (k * 8)) & 0xFF
+                            if lv & 0x80:
+                                lv -= 0x100
+                            res |= ((lv >> sh) & 0xFF) << (k * 8)
+                    else:
+                        res = u32(s32(oa) >> (ob & 0x1F))
                 elif opc == "ROL":
                     sh = ob & 0x1F
                     res = u32((oa << sh) | (oa >> (32 - sh))) if sh else oa
