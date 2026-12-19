@@ -99,10 +99,41 @@ def eval_alu_lane(w: int, a: int, b: int, m: int, opc: str) -> Tuple[int, int, i
 
 
 class MahoragaGoldenSim:
-    def __init__(self, imem_words: List[int], imem_depth: int = 1024, dmem_depth: int = 4096, alu_latency: int = 2):
+    def __init__(
+        self,
+        imem_words: List[int],
+        imem_depth: int = 1024,
+        dmem_depth: int = 4096,
+        alu_latency: int = 2,
+        priv_en: bool = False,
+        fault_pc: Optional[int] = None,
+        irq_pc: Optional[int] = None,
+    ):
         self.imem = list(imem_words) + [0] * max(0, imem_depth - len(imem_words))
         self.dmem = [0] * dmem_depth  # 32-bit words
         self.alu_latency = int(alu_latency)
+        self.priv_en = bool(priv_en)
+        self.fault_pc = fault_pc
+        self.fault_fired = False
+        self.irq_pc = irq_pc
+        self.irq_fired = False
+        # Privilege / Trap CSRs (active only when priv_en=True)
+        self.SSTATUS_MASK = 0x000C0122
+        self.priv_mode = 3  # PRIV_M
+        self.mstatus = 0
+        self.mtvec = 0
+        self.mepc = 0
+        self.mcause = 0
+        self.mtval = 0
+        self.mie = 0
+        self.mscratch = 0
+        self.medeleg = 0
+        self.mideleg = 0
+        self.stvec = 0
+        self.sepc = 0
+        self.scause = 0
+        self.stval = 0
+        self.sscratch = 0
 
         # Pipeline & GCU state
         self.if_valid = 0
@@ -392,13 +423,63 @@ class MahoragaGoldenSim:
                 elif d_name.startswith("GCU0.TRIG_"):
                     gcu_t_we, gcu_t_op, gcu_t_b = 1, d_name[10:], val
 
+        # Optional privilege / precise-trap evaluation (mirrors fu_gcu.vhd p_trap_eval)
+        trap_fire = False
+        trap_to_s = False
+        trap_is_irq = 0
+        trap_cause = 0
+        trap_tval = 0
+        dmem_fault = 0
+        dmem_fault_addr = 0
+        irq_timer = 0
+        if self.priv_en and not self.halted and bundle_val:
+            if self.fault_pc is not None and not self.fault_fired and self.pc_exec == self.fault_pc:
+                dmem_fault = 1
+                dmem_fault_addr = 0xDEAD0004
+                self.fault_fired = True
+            if self.irq_pc is not None and not self.irq_fired and self.pc_exec == self.irq_pc:
+                irq_timer = 1
+                self.irq_fired = True
+            v_csr = gcu_t_b & 0xFF
+            m_irq_en = (self.priv_mode != 3) or (((self.mstatus >> 3) & 1) == 1)
+            if dmem_fault:
+                trap_fire, trap_cause, trap_tval = True, 5, dmem_fault_addr
+            elif gcu_t_we and gcu_t_op == "SYS":
+                sel = gcu_t_b & 3
+                if sel == 0:  # ECALL
+                    trap_fire = True
+                    trap_cause = 8 if self.priv_mode == 0 else (9 if self.priv_mode == 1 else 11)
+                elif sel == 1:  # EBREAK
+                    trap_fire, trap_cause, trap_tval = True, 3, self.pc_exec
+                elif sel == 2 and self.priv_mode != 3:  # MRET violation
+                    trap_fire, trap_cause, trap_tval = True, 2, gcu_t_b
+                elif sel == 3 and self.priv_mode == 0:  # SRET violation
+                    trap_fire, trap_cause, trap_tval = True, 2, gcu_t_b
+            elif gcu_t_we and gcu_t_op in ("CSR_RD", "CSR_WR"):
+                if 0x40 <= v_csr <= 0x4F and self.priv_mode != 3:
+                    trap_fire, trap_cause, trap_tval = True, 2, v_csr
+                elif 0x50 <= v_csr <= 0x5F and self.priv_mode == 0:
+                    trap_fire, trap_cause, trap_tval = True, 2, v_csr
+            elif (not self.gcu_redirect and not self.tbl_jump_pend and self.rep_cnt == 0 and repeat == 0):
+                if irq_timer and ((self.mie >> 7) & 1) and m_irq_en:
+                    trap_fire, trap_is_irq, trap_cause = True, 1, 7
+            if trap_fire and self.priv_mode != 3:
+                if trap_is_irq and ((self.mideleg >> trap_cause) & 1):
+                    trap_to_s = True
+                elif (not trap_is_irq) and ((self.medeleg >> trap_cause) & 1):
+                    trap_to_s = True
+
+        rfw_we_eff = 0 if (self.priv_en and trap_fire) else rfw_we
+        rfw1_we_eff = 0 if (self.priv_en and trap_fire) else rfw1_we
+        lsu_t_we_eff = [0, 0] if (self.priv_en and trap_fire) else lsu_t_we
+
         req0 = self.compute_lsu_req(0)
         req1 = self.compute_lsu_req(1)
 
         flg_str = f"{self.flags['z']}{self.flags['c']}{self.flags['any']}{self.flags['all']}{self.flags['ev']}"
         trace_line = (
             f"CYC={cycle} VAL={bundle_val} PC={self.pc_exec:08X} MOVES={bus_active:02X} "
-            f"RFWE={rfw_we} RFWA={rfw_eff:02d} RFWD={rfw_data:08X} FLG={flg_str} "
+            f"RFWE={rfw_we_eff} RFWA={rfw_eff:02d} RFWD={rfw_data:08X} FLG={flg_str} "
             f"MEMWE0={req0[1]} MEMA0={req0[3]:08X} MEMD0={req0[4]:08X} "
             f"MEMWE1={req1[1]} MEMA1={req1[3]:08X} MEMD1={req1[4]:08X}"
         )
@@ -472,10 +553,10 @@ class MahoragaGoldenSim:
         # RF sync write (with packed 15-bit ind_vec for RF_A & CSR_RF_SINK drop)
         if rf_ind_we:
             self.rf_ind_vec = rf_ind_wdata & 0x7FFF
-        if rfw_we:
+        if rfw_we_eff:
             if not (self.rf_sink_en and rfw_eff == self.rf_sink_idx):
                 self.rf[rfw_eff] = rfw_data
-        if rfw1_we:
+        if rfw1_we_eff:
             if not (self.rf_sink_en and rfw1_eff == self.rf_sink_idx):
                 self.rf[rfw1_eff] = rfw1_data
 
@@ -732,7 +813,7 @@ class MahoragaGoldenSim:
                 l["base"] = lsu_a_d[p]
             if lsu_w_we[p]:
                 l["wdata"] = lsu_w_d[p]
-            if lsu_t_we[p]:
+            if lsu_t_we_eff[p]:
                 l["off"], l["opc"], l["req_pend"] = lsu_t_off[p], lsu_t_op[p], 1
             else:
                 l["req_pend"] = 0
@@ -748,16 +829,35 @@ class MahoragaGoldenSim:
                 self.flags["c"] = fc
                 self.flags["any"] = fany
                 self.flags["all"] = fall
-        if b0_we:
+        if b0_we and (not self.priv_en or not trap_fire):
             self.flags["b0"] = b0_data
-        if b1_we:
+        if b1_we and (not self.priv_en or not trap_fire):
             self.flags["b1"] = b1_data
         if gcu_a_we:
             self.gcu_a = gcu_a_d
 
         trig_br = False
         redir_target = 0
-        if self.tbl_jump_pend:
+        if self.priv_en and trap_fire:
+            cause_word = u32((trap_is_irq << 31) | (trap_cause & 0xF))
+            if trap_to_s:
+                self.sepc = self.pc_exec
+                self.scause = cause_word
+                self.stval = u32(trap_tval)
+                sie = (self.mstatus >> 1) & 1
+                self.mstatus = (self.mstatus & ~((1 << 5) | (1 << 1) | (1 << 8))) | (sie << 5) | ((self.priv_mode & 1) << 8)
+                self.priv_mode = 1
+                redir_target = self.stvec
+            else:
+                self.mepc = self.pc_exec
+                self.mcause = cause_word
+                self.mtval = u32(trap_tval)
+                mie_bit = (self.mstatus >> 3) & 1
+                self.mstatus = (self.mstatus & ~((1 << 7) | (1 << 3) | (3 << 11))) | (mie_bit << 7) | ((self.priv_mode & 3) << 11)
+                self.priv_mode = 3
+                redir_target = self.mtvec
+            trig_br = True
+        elif self.tbl_jump_pend:
             self.tbl_jump_pend = 0
             trig_br = True
             redir_target = u32(self.tbl_base + (self.tbl_idx << self.tbl_stride))
@@ -774,7 +874,7 @@ class MahoragaGoldenSim:
                 self.tbl_jump_pend = 1
                 self.tbl_idx = gcu_t_b
             elif gcu_t_op == "CSR_RD":
-                addr = gcu_t_b & 0x1F
+                addr = (gcu_t_b & 0xFF) if self.priv_en else (gcu_t_b & 0x1F)
                 if addr == 0x00:
                     self.gcu_csr = self.wcoll_sticky | (self.halted << 1) | (self.err_sticky << 2)
                 elif addr == 0x01:
@@ -789,7 +889,26 @@ class MahoragaGoldenSim:
                 elif addr == 0x10:
                     self.gcu_csr = (32 << 24) | (8 << 16) | (2 << 12) | (2 << 8) | (1 << 4) | 1
                 elif addr == 0x11:
-                    self.gcu_csr = (1 << 0) | (1 << 1) | (64 << 8) | (1 << 16)
+                    self.gcu_csr = (1 << 0) | (1 << 1) | ((1 if self.priv_en else 0) << 8) | (64 << 8) | (1 << 16)
+                    if self.priv_en:
+                        # MFEAT1[8] is bit 8; preserve RF_NUM_REGS[15:8] parity with RTL
+                        self.gcu_csr = (1 << 0) | (1 << 1) | (65 << 8) | (1 << 16)
+                elif self.priv_en and addr == 0x40: self.gcu_csr = self.mstatus
+                elif self.priv_en and addr == 0x41: self.gcu_csr = self.mtvec
+                elif self.priv_en and addr == 0x42: self.gcu_csr = self.mepc
+                elif self.priv_en and addr == 0x43: self.gcu_csr = self.mcause
+                elif self.priv_en and addr == 0x44: self.gcu_csr = self.mtval
+                elif self.priv_en and addr == 0x45: self.gcu_csr = self.mie
+                elif self.priv_en and addr == 0x46: self.gcu_csr = (irq_timer << 7)
+                elif self.priv_en and addr == 0x47: self.gcu_csr = self.mscratch
+                elif self.priv_en and addr == 0x48: self.gcu_csr = self.medeleg
+                elif self.priv_en and addr == 0x49: self.gcu_csr = self.mideleg
+                elif self.priv_en and addr == 0x50: self.gcu_csr = self.mstatus & self.SSTATUS_MASK
+                elif self.priv_en and addr == 0x51: self.gcu_csr = self.stvec
+                elif self.priv_en and addr == 0x52: self.gcu_csr = self.sepc
+                elif self.priv_en and addr == 0x53: self.gcu_csr = self.scause
+                elif self.priv_en and addr == 0x54: self.gcu_csr = self.stval
+                elif self.priv_en and addr == 0x55: self.gcu_csr = self.sscratch
                 else:
                     self.gcu_csr = 0
             elif gcu_t_op == "CSR_WR":
@@ -802,6 +921,36 @@ class MahoragaGoldenSim:
                 elif addr == 0x03:
                     self.rf_sink_en = (self.gcu_a >> 6) & 1
                     self.rf_sink_idx = self.gcu_a & 0x3F
+                elif self.priv_en:
+                    if addr == 0x40: self.mstatus = self.gcu_a
+                    elif addr == 0x41: self.mtvec = self.gcu_a
+                    elif addr == 0x42: self.mepc = self.gcu_a
+                    elif addr == 0x43: self.mcause = self.gcu_a
+                    elif addr == 0x44: self.mtval = self.gcu_a
+                    elif addr == 0x45: self.mie = self.gcu_a
+                    elif addr == 0x47: self.mscratch = self.gcu_a
+                    elif addr == 0x48: self.medeleg = self.gcu_a
+                    elif addr == 0x49: self.mideleg = self.gcu_a
+                    elif addr == 0x50: self.mstatus = (self.mstatus & ~self.SSTATUS_MASK) | (self.gcu_a & self.SSTATUS_MASK)
+                    elif addr == 0x51: self.stvec = self.gcu_a
+                    elif addr == 0x52: self.sepc = self.gcu_a
+                    elif addr == 0x53: self.scause = self.gcu_a
+                    elif addr == 0x54: self.stval = self.gcu_a
+                    elif addr == 0x55: self.sscratch = self.gcu_a
+            elif gcu_t_op == "SYS" and self.priv_en:
+                sel = gcu_t_b & 3
+                if sel == 2 and self.priv_mode == 3:  # MRET
+                    redir_target = self.mepc
+                    self.priv_mode = (self.mstatus >> 11) & 3
+                    mpie = (self.mstatus >> 7) & 1
+                    self.mstatus = (self.mstatus & ~((1 << 3) | (1 << 7) | (3 << 11))) | (mpie << 3) | (1 << 7)
+                    trig_br = True
+                elif sel == 3 and self.priv_mode != 0:  # SRET
+                    redir_target = self.sepc
+                    self.priv_mode = (self.mstatus >> 8) & 1
+                    spie = (self.mstatus >> 5) & 1
+                    self.mstatus = (self.mstatus & ~((1 << 1) | (1 << 5) | (1 << 8))) | (spie << 1) | (1 << 5)
+                    trig_br = True
 
         gcu_redir_pre = self.gcu_redirect
         self.gcu_redirect = 1 if trig_br else 0
@@ -850,6 +999,9 @@ def main() -> int:
     ap.add_argument("--profile", action="store_true", help="Print bus/FU utilization heatmap")
     ap.add_argument("--archfile", type=Path, default=None, help="Optional arch_resolved.json to verify FU/bus usage")
     ap.add_argument("--alu-lat", type=int, choices=[1, 2], default=None, help="Override ALU_SWAR latency (1 or 2 cycles)")
+    ap.add_argument("--priv", action="store_true", help="Enable privilege modes and precise traps (G_PRIV_EN=true)")
+    ap.add_argument("--fault-pc", type=lambda s: int(s, 0), default=None, help="Inject 1-cycle dmem_fault_i at bundle PC")
+    ap.add_argument("--irq-pc", type=lambda s: int(s, 0), default=None, help="Inject 1-cycle irq_timer_i at bundle PC")
     args = ap.parse_args()
 
     arch_cfg = None
@@ -857,9 +1009,17 @@ def main() -> int:
         import json
         arch_cfg = json.loads(args.archfile.read_text())
     alu_lat = args.alu_lat if args.alu_lat is not None else (int(arch_cfg.get("alu_latency", arch_cfg.get("G_ALU_LATENCY", 2))) if arch_cfg else 2)
+    priv_en = args.priv or (bool(arch_cfg.get("priv_en", False)) if arch_cfg else False)
 
     words = [int(line.strip(), 16) for line in args.imem_hex.read_text().splitlines() if line.strip()]
-    sim = MahoragaGoldenSim(words, imem_depth=max(args.imem_depth, len(words) + 16), alu_latency=alu_lat)
+    sim = MahoragaGoldenSim(
+        words,
+        imem_depth=max(args.imem_depth, len(words) + 16),
+        alu_latency=alu_lat,
+        priv_en=priv_en,
+        fault_pc=args.fault_pc,
+        irq_pc=args.irq_pc,
+    )
     if args.dmem and args.dmem.exists():
         dwords = [int(line.strip(), 16) for line in args.dmem.read_text().splitlines() if line.strip()]
         for idx, dw in enumerate(dwords):

@@ -15,7 +15,8 @@ entity mahoraga_core is
     G_FU_DIV_EN      : boolean    := FU_DIV_EN;
     G_RF_INDIRECT_EN : boolean    := RF_INDIRECT_EN;
     G_SWAR_NIBBLE_EN : boolean    := SWAR_NIBBLE_EN;
-    G_ALU_LATENCY    : integer range 1 to 2 := 2
+    G_ALU_LATENCY    : integer range 1 to 2 := 2;
+    G_PRIV_EN        : boolean    := false
   );
   port (
     clk_i       : in  std_logic;
@@ -27,8 +28,14 @@ entity mahoraga_core is
     dmem_req_o  : out dmem_req_arr_t;
     dmem_rsp_i  : in  dmem_rsp_arr_t;
     -- Diagnostic & Event Inputs
-    lsu_wcoll_i : in  std_logic := '0';
-    event_i     : in  std_logic := '0';
+    lsu_wcoll_i       : in  std_logic := '0';
+    event_i           : in  std_logic := '0';
+    -- Optional Privilege / Trap / IRQ Inputs (used when G_PRIV_EN = true)
+    irq_timer_i       : in  std_logic := '0';
+    irq_ext_i         : in  std_logic := '0';
+    imem_fault_i      : in  std_logic := '0';
+    dmem_fault_i      : in  std_logic := '0';
+    dmem_fault_addr_i : in  xlen_t := (others => '0');
     -- Status & Trace Outputs (for TB / SoC)
     halted_o    : out std_logic;
     dbg_val_o   : out std_logic;
@@ -102,8 +109,12 @@ architecture rtl of mahoraga_core is
   signal gcu_redirect : std_logic := '0';
   signal gcu_rep_hold : std_logic := '0';
   signal gcu_halted   : std_logic := '0';
-  signal gcu_sink_en  : std_logic := '0';
-  signal gcu_sink_idx : rf_idx_t  := (others => '0');
+  signal gcu_sink_en   : std_logic := '0';
+  signal gcu_sink_idx  : rf_idx_t  := (others => '0');
+  signal gcu_trap_sq   : std_logic := '0';
+  signal gcu_priv_mode : std_logic_vector(1 downto 0) := PRIV_M;
+  signal rfw_we_eff    : std_logic_vector(0 to RF_WRITE_PORTS-1) := (others => '0');
+  signal lsu_twe_eff   : std_logic_vector(0 to N_LSU-1) := (others => '0');
 
   signal stall_core   : std_logic;
   signal any_mem_err  : std_logic;
@@ -167,7 +178,7 @@ begin
   halted_o    <= gcu_halted;
   dbg_val_o   <= bundle_val;
   dbg_pc_o    <= gcu_pc_exec;
-  dbg_rf_we_o <= rfw_we(0);
+  dbg_rf_we_o <= rfw_we_eff(0);
   dbg_rf_wa_o <= rfw_eff_addr(0);
   dbg_rf_wd_o <= rfw_data(0);
   dbg_flags_o <= gcu_flags;
@@ -552,6 +563,12 @@ begin
         when 10 => rfw_we(1) <= '1'; rfw_data(1) <= bus_data(6);
         when 11 => b0_we <= '1'; b0_data <= bus_data(6)(0);
         when 12 => b1_we <= '1'; b1_data <= bus_data(6)(0);
+        when 13 =>
+          if G_PRIV_EN then
+            gcu_trig_we <= '1';
+            gcu_trig_op <= GCU_OP_SYS;
+            gcu_trig_b  <= bus_data(6);
+          end if;
         when others => null;
       end case;
     end if;
@@ -574,6 +591,9 @@ begin
   -- ---------------------------------------------------------------------------
   -- Submodule Instantiations (Zero Hardware when Disabled via Generate)
   -- ---------------------------------------------------------------------------
+  rfw_we_eff  <= rfw_we when (not G_PRIV_EN or gcu_trap_sq = '0') else (others => '0');
+  lsu_twe_eff <= lsu_trig_we when (not G_PRIV_EN or gcu_trap_sq = '0') else (others => '0');
+
   u_rf : entity work.rf_shared
     generic map (
       G_INDIRECT_EN => G_RF_INDIRECT_EN
@@ -588,7 +608,7 @@ begin
       raddr_i     => rfr_addr,
       rind_i      => rfr_ind,
       rdata_o     => rfr_data,
-      we_i        => rfw_we,
+      we_i        => rfw_we_eff,
       waddr_i     => rfw_addr,
       wind_i      => rfw_ind,
       wdata_i     => rfw_data,
@@ -668,7 +688,7 @@ begin
         addr_i     => lsu_addr_d(i),
         wdata_we_i => lsu_wdata_we(i),
         wdata_i    => lsu_wdata_d(i),
-        trig_we_i  => lsu_trig_we(i),
+        trig_we_i  => lsu_twe_eff(i),
         trig_op_i  => lsu_trig_op(i),
         trig_off_i => lsu_trig_off(i),
         rdata_o    => lsu_rdata(i),
@@ -684,41 +704,49 @@ begin
       generic map (
         G_DIV_EN         => G_FU_DIV_EN,
         G_RF_INDIRECT_EN => G_RF_INDIRECT_EN,
-        G_SWAR_NIBBLE_EN => G_SWAR_NIBBLE_EN
+        G_SWAR_NIBBLE_EN => G_SWAR_NIBBLE_EN,
+        G_PRIV_EN        => G_PRIV_EN
       )
       port map (
-        clk_i        => clk_i,
-        rst_i        => rst_i,
-        stall_i      => stall_core,
-        a_we_i       => gcu_a_we,
-        a_data_i     => gcu_a_data,
-        trig_we_i    => gcu_trig_we,
-        trig_op_i    => gcu_trig_op,
-        trig_b_i     => gcu_trig_b,
-        bundle_val_i => bundle_val,
-        repeat_i     => repeat_f,
-        halt_i       => halt_f,
-        alu_fwe_i    => alu_fwe,
-        alu_fz_i     => alu_fz,
-        alu_fc_i     => alu_fc,
-        alu_fany_i   => alu_fany,
-        alu_fall_i   => alu_fall,
-        b0_we_i      => b0_we,
-        b0_data_i    => b0_data,
-        b1_we_i      => b1_we,
-        b1_data_i    => b1_data,
-        lsu_wcoll_i  => lsu_wcoll_i,
-        mem_err_i    => any_mem_err,
-        event_i      => event_i,
-        flags_o      => gcu_flags,
-        pc_fetch_o   => gcu_pc_fetch,
-        pc_exec_o    => gcu_pc_exec,
-        csr_rdata_o  => gcu_csr,
-        redirect_o   => gcu_redirect,
-        rep_hold_o   => gcu_rep_hold,
-        halted_o     => gcu_halted,
-        rf_sink_en_o => gcu_sink_en,
-        rf_sink_idx_o=> gcu_sink_idx
+        clk_i             => clk_i,
+        rst_i             => rst_i,
+        stall_i           => stall_core,
+        a_we_i            => gcu_a_we,
+        a_data_i          => gcu_a_data,
+        trig_we_i         => gcu_trig_we,
+        trig_op_i         => gcu_trig_op,
+        trig_b_i          => gcu_trig_b,
+        bundle_val_i      => bundle_val,
+        repeat_i          => repeat_f,
+        halt_i            => halt_f,
+        alu_fwe_i         => alu_fwe,
+        alu_fz_i          => alu_fz,
+        alu_fc_i          => alu_fc,
+        alu_fany_i        => alu_fany,
+        alu_fall_i        => alu_fall,
+        b0_we_i           => b0_we,
+        b0_data_i         => b0_data,
+        b1_we_i           => b1_we,
+        b1_data_i         => b1_data,
+        lsu_wcoll_i       => lsu_wcoll_i,
+        mem_err_i         => any_mem_err,
+        event_i           => event_i,
+        irq_timer_i       => irq_timer_i,
+        irq_ext_i         => irq_ext_i,
+        imem_fault_i      => imem_fault_i,
+        dmem_fault_i      => dmem_fault_i,
+        dmem_fault_addr_i => dmem_fault_addr_i,
+        flags_o           => gcu_flags,
+        pc_fetch_o        => gcu_pc_fetch,
+        pc_exec_o         => gcu_pc_exec,
+        csr_rdata_o       => gcu_csr,
+        redirect_o        => gcu_redirect,
+        rep_hold_o        => gcu_rep_hold,
+        halted_o          => gcu_halted,
+        rf_sink_en_o      => gcu_sink_en,
+        rf_sink_idx_o     => gcu_sink_idx,
+        trap_squash_o     => gcu_trap_sq,
+        priv_mode_o       => gcu_priv_mode
       );
   end generate gen_gcu;
 

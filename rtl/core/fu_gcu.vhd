@@ -12,7 +12,8 @@ entity fu_gcu is
   generic (
     G_DIV_EN         : boolean := FU_DIV_EN;
     G_RF_INDIRECT_EN : boolean := RF_INDIRECT_EN;
-    G_SWAR_NIBBLE_EN : boolean := SWAR_NIBBLE_EN
+    G_SWAR_NIBBLE_EN : boolean := SWAR_NIBBLE_EN;
+    G_PRIV_EN        : boolean := false
   );
   port (
     clk_i        : in  std_logic;
@@ -40,19 +41,27 @@ entity fu_gcu is
     b1_we_i      : in  std_logic := '0';
     b1_data_i    : in  std_logic := '0';
     -- Diagnostic / fault inputs
-    lsu_wcoll_i  : in  std_logic;
-    mem_err_i    : in  std_logic;
-    event_i      : in  std_logic;
+    lsu_wcoll_i       : in  std_logic;
+    mem_err_i         : in  std_logic;
+    event_i           : in  std_logic;
+    -- Optional Privilege / Trap / IRQ inputs (used when G_PRIV_EN = true)
+    irq_timer_i       : in  std_logic := '0';
+    irq_ext_i         : in  std_logic := '0';
+    imem_fault_i      : in  std_logic := '0';
+    dmem_fault_i      : in  std_logic := '0';
+    dmem_fault_addr_i : in  xlen_t := (others => '0');
     -- Outputs to buses & fetch pipeline
-    flags_o      : out flags_t;
-    pc_fetch_o   : out xlen_t;
-    pc_exec_o    : out xlen_t;
-    csr_rdata_o  : out xlen_t;
-    redirect_o   : out std_logic;
-    rep_hold_o   : out std_logic;
-    halted_o     : out std_logic;
-    rf_sink_en_o : out std_logic;
-    rf_sink_idx_o: out rf_idx_t
+    flags_o           : out flags_t;
+    pc_fetch_o        : out xlen_t;
+    pc_exec_o         : out xlen_t;
+    csr_rdata_o       : out xlen_t;
+    redirect_o        : out std_logic;
+    rep_hold_o        : out std_logic;
+    halted_o          : out std_logic;
+    rf_sink_en_o      : out std_logic;
+    rf_sink_idx_o     : out rf_idx_t;
+    trap_squash_o     : out std_logic;
+    priv_mode_o       : out std_logic_vector(1 downto 0)
   );
 end entity fu_gcu;
 
@@ -90,6 +99,29 @@ architecture rtl of fu_gcu is
   signal redir_pend_reg : std_logic := '0';
   signal redir_pc_reg   : xlen_t := (others => '0');
 
+  -- Privilege / Trap CSRs (active only when G_PRIV_EN = true)
+  constant SSTATUS_MASK : xlen_t := std_logic_vector(to_unsigned(16#C0122#, XLEN)); -- SIE(1), SPIE(5), SPP(8), SUM(18), MXR(19)
+  signal priv_mode_reg  : std_logic_vector(1 downto 0) := PRIV_M;
+  signal mstatus_reg    : xlen_t := (others => '0');
+  signal mtvec_reg      : xlen_t := (others => '0');
+  signal mepc_reg       : xlen_t := (others => '0');
+  signal mcause_reg     : xlen_t := (others => '0');
+  signal mtval_reg      : xlen_t := (others => '0');
+  signal mie_reg        : xlen_t := (others => '0');
+  signal mscratch_reg   : xlen_t := (others => '0');
+  signal medeleg_reg    : xlen_t := (others => '0');
+  signal mideleg_reg    : xlen_t := (others => '0');
+  signal stvec_reg      : xlen_t := (others => '0');
+  signal sepc_reg       : xlen_t := (others => '0');
+  signal scause_reg     : xlen_t := (others => '0');
+  signal stval_reg      : xlen_t := (others => '0');
+  signal sscratch_reg   : xlen_t := (others => '0');
+  signal trap_squash_c  : std_logic := '0';
+  signal trap_to_s_c    : std_logic := '0';
+  signal trap_cause_c   : natural range 0 to 15 := 0;
+  signal trap_is_irq_c  : std_logic := '0';
+  signal trap_tval_c    : xlen_t := (others => '0');
+
   function build_mfeat0 return xlen_t is
     variable v : std_logic_vector(31 downto 0) := (others => '0');
   begin
@@ -113,6 +145,7 @@ architecture rtl of fu_gcu is
     if FU_FPU_F_EN    then v(5) := '1'; end if;
     if FU_FPU_D_EN    then v(6) := '1'; end if;
     if FU_TIMED_IO_EN then v(7) := '1'; end if;
+    if G_PRIV_EN      then v(8) := '1'; end if;
     v(15 downto 8) := std_logic_vector(to_unsigned(RF_NUM_REGS, 8));
     v(23 downto 16) := std_logic_vector(to_unsigned(N_GCU, 8));
     return std_logic_vector(resize(unsigned(v), XLEN));
@@ -129,6 +162,99 @@ begin
   halted_o      <= halted_reg;
   rf_sink_en_o  <= rf_sink_en_reg;
   rf_sink_idx_o <= rf_sink_idx_reg;
+  trap_squash_o <= trap_squash_c when G_PRIV_EN else '0';
+  priv_mode_o   <= priv_mode_reg when G_PRIV_EN else PRIV_M;
+
+  -- Combinational precise-trap detection (active only when G_PRIV_EN = true)
+  p_trap_eval : process (all)
+    variable v_csr   : natural;
+    variable v_fire  : boolean;
+    variable v_irq   : std_logic;
+    variable v_cause : natural range 0 to 15;
+    variable v_tval  : xlen_t;
+    variable v_to_s  : boolean;
+    variable v_m_irq_en : boolean;
+  begin
+    v_fire  := false;
+    v_irq   := '0';
+    v_cause := 0;
+    v_tval  := (others => '0');
+    v_to_s  := false;
+
+    if G_PRIV_EN and stall_i = '0' and halted_reg = '0' and bundle_val_i = '1' then
+      v_csr := to_integer(unsigned(trig_b_i(7 downto 0)));
+      v_m_irq_en := (priv_mode_reg /= PRIV_M) or (mstatus_reg(3) = '1');
+
+      -- 1. Synchronous traps (highest priority, precise squash of faulting bundle)
+      if imem_fault_i = '1' then
+        v_fire  := true;
+        v_cause := 0;
+        v_tval  := pc_exec_reg;
+      elsif dmem_fault_i = '1' then
+        v_fire  := true;
+        v_cause := 5; -- Load access fault (store fault also uses dmem_fault_i hook)
+        v_tval  := dmem_fault_addr_i;
+      elsif trig_we_i = '1' and trig_op_i = GCU_OP_SYS then
+        if trig_b_i(1 downto 0) = "00" then -- ECALL
+          v_fire := true;
+          if priv_mode_reg = PRIV_U then
+            v_cause := 8;
+          elsif priv_mode_reg = PRIV_S then
+            v_cause := 9;
+          else
+            v_cause := 11;
+          end if;
+        elsif trig_b_i(1 downto 0) = "01" then -- EBREAK
+          v_fire  := true;
+          v_cause := 3;
+          v_tval  := pc_exec_reg;
+        elsif trig_b_i(1 downto 0) = "10" and priv_mode_reg /= PRIV_M then -- MRET priv violation
+          v_fire  := true;
+          v_cause := 2;
+          v_tval  := trig_b_i;
+        elsif trig_b_i(1 downto 0) = "11" and priv_mode_reg = PRIV_U then -- SRET priv violation
+          v_fire  := true;
+          v_cause := 2;
+          v_tval  := trig_b_i;
+        end if;
+      elsif trig_we_i = '1' and (trig_op_i = GCU_OP_CSR_RD or trig_op_i = GCU_OP_CSR_WR) then
+        if v_csr >= 16#40# and v_csr <= 16#4F# and priv_mode_reg /= PRIV_M then
+          v_fire  := true;
+          v_cause := 2;
+          v_tval  := std_logic_vector(to_unsigned(v_csr, XLEN));
+        elsif v_csr >= 16#50# and v_csr <= 16#5F# and priv_mode_reg = PRIV_U then
+          v_fire  := true;
+          v_cause := 2;
+          v_tval  := std_logic_vector(to_unsigned(v_csr, XLEN));
+        end if;
+      -- 2. Asynchronous IRQs on clean non-branch, non-REPEAT bundle boundaries
+      elsif redir_pend_reg = '0' and tbl_jump_pend = '0' and rep_cnt_reg = 0 and unsigned(repeat_i) = 0 then
+        if irq_ext_i = '1' and mie_reg(11) = '1' and v_m_irq_en then
+          v_fire  := true;
+          v_irq   := '1';
+          v_cause := 11;
+        elsif irq_timer_i = '1' and mie_reg(7) = '1' and v_m_irq_en then
+          v_fire  := true;
+          v_irq   := '1';
+          v_cause := 7;
+        end if;
+      end if;
+
+      if v_fire and priv_mode_reg /= PRIV_M then
+        if v_irq = '1' and mideleg_reg(v_cause) = '1' then
+          v_to_s := true;
+        elsif v_irq = '0' and medeleg_reg(v_cause) = '1' then
+          v_to_s := true;
+        end if;
+      end if;
+    end if;
+
+    trap_squash_c <= '1' when v_fire else '0';
+    trap_to_s_c   <= '1' when v_to_s else '0';
+    trap_cause_c  <= v_cause;
+    trap_is_irq_c <= v_irq;
+    trap_tval_c   <= v_tval;
+  end process p_trap_eval;
 
   process (clk_i)
     variable v_csr_addr : natural;
@@ -157,6 +283,21 @@ begin
         csr_rdata_reg  <= (others => '0');
         redir_pend_reg <= '0';
         redir_pc_reg   <= (others => '0');
+        priv_mode_reg  <= PRIV_M;
+        mstatus_reg    <= (others => '0');
+        mtvec_reg      <= (others => '0');
+        mepc_reg       <= (others => '0');
+        mcause_reg     <= (others => '0');
+        mtval_reg      <= (others => '0');
+        mie_reg        <= (others => '0');
+        mscratch_reg   <= (others => '0');
+        medeleg_reg    <= (others => '0');
+        mideleg_reg    <= (others => '0');
+        stvec_reg      <= (others => '0');
+        sepc_reg       <= (others => '0');
+        scause_reg     <= (others => '0');
+        stval_reg      <= (others => '0');
+        sscratch_reg   <= (others => '0');
       else
         -- Latch sticky diagnostics
         if lsu_wcoll_i = '1' then
@@ -177,10 +318,10 @@ begin
             flags_reg.all_f <= alu_fall_i(i);
           end if;
         end loop;
-        if b0_we_i = '1' then
+        if b0_we_i = '1' and (not G_PRIV_EN or trap_squash_c = '0') then
           flags_reg.b0 <= b0_data_i;
         end if;
-        if b1_we_i = '1' then
+        if b1_we_i = '1' and (not G_PRIV_EN or trap_squash_c = '0') then
           flags_reg.b1 <= b1_data_i;
         end if;
 
@@ -194,8 +335,32 @@ begin
         v_trig_br      := false;
         v_target       := trig_b_i;
 
+        -- Trap entry (highest priority when G_PRIV_EN = true)
+        if G_PRIV_EN and trap_squash_c = '1' then
+          if trap_to_s_c = '1' then
+            sepc_reg   <= pc_exec_reg;
+            scause_reg <= xlen_t'(XLEN-1 => trap_is_irq_c, others => '0') or std_logic_vector(to_unsigned(trap_cause_c, XLEN));
+            stval_reg  <= trap_tval_c;
+            mstatus_reg(5) <= mstatus_reg(1); -- SPIE <= SIE
+            mstatus_reg(1) <= '0';            -- SIE <= 0
+            mstatus_reg(8) <= priv_mode_reg(0); -- SPP <= priv[0]
+            priv_mode_reg  <= PRIV_S;
+            v_target       := stvec_reg;
+          else
+            mepc_reg   <= pc_exec_reg;
+            mcause_reg <= xlen_t'(XLEN-1 => trap_is_irq_c, others => '0') or std_logic_vector(to_unsigned(trap_cause_c, XLEN));
+            mtval_reg  <= trap_tval_c;
+            mstatus_reg(7) <= mstatus_reg(3);           -- MPIE <= MIE
+            mstatus_reg(3) <= '0';                      -- MIE <= 0
+            mstatus_reg(12 downto 11) <= priv_mode_reg; -- MPP <= priv
+            priv_mode_reg  <= PRIV_M;
+            v_target       := mtvec_reg;
+          end if;
+          redir_pend_reg <= '1';
+          redir_pc_reg   <= v_target;
+          v_trig_br      := true;
         -- Stage 2 of registered TBL_JUMP (breaks RF->BUS6->shift+add->PC path)
-        if tbl_jump_pend = '1' then
+        elsif tbl_jump_pend = '1' then
           v_target := std_logic_vector(
             unsigned(tbl_base_reg) + shift_left(unsigned(tbl_idx_reg), to_integer(tbl_stride_reg))
           );
@@ -225,7 +390,11 @@ begin
               tbl_idx_reg   <= trig_b_i;
 
             when GCU_OP_CSR_RD =>
-              v_csr_addr := to_integer(unsigned(trig_b_i(4 downto 0)));
+              if G_PRIV_EN then
+                v_csr_addr := to_integer(unsigned(trig_b_i(7 downto 0)));
+              else
+                v_csr_addr := to_integer(unsigned(trig_b_i(4 downto 0)));
+              end if;
               case v_csr_addr is
                 when CSR_STATUS =>
                   v_status := (others => '0');
@@ -253,12 +422,54 @@ begin
                   csr_rdata_reg <= build_mfeat0;
                 when CSR_MFEAT1 =>
                   csr_rdata_reg <= build_mfeat1;
+                when CSR_MSTATUS_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= mstatus_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_MTVEC_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= mtvec_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_MEPC_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= mepc_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_MCAUSE_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= mcause_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_MTVAL_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= mtval_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_MIE_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= mie_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_MIP_ADDR =>
+                  if G_PRIV_EN then
+                    csr_rdata_reg <= (others => '0');
+                    csr_rdata_reg(7)  <= irq_timer_i;
+                    csr_rdata_reg(11) <= irq_ext_i;
+                  else
+                    csr_rdata_reg <= (others => '0');
+                  end if;
+                when CSR_MSCRATCH_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= mscratch_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_MEDELEG_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= medeleg_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_MIDELEG_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= mideleg_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_SSTATUS_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= mstatus_reg and SSTATUS_MASK; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_STVEC_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= stvec_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_SEPC_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= sepc_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_SCAUSE_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= scause_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_STVAL_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= stval_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_SSCRATCH_ADDR =>
+                  if G_PRIV_EN then csr_rdata_reg <= sscratch_reg; else csr_rdata_reg <= (others => '0'); end if;
                 when others =>
                   csr_rdata_reg <= (others => '0');
               end case;
 
             when GCU_OP_CSR_WR =>
-              v_csr_addr := to_integer(unsigned(trig_b_i(4 downto 0)));
+              if G_PRIV_EN then
+                v_csr_addr := to_integer(unsigned(trig_b_i(7 downto 0)));
+              else
+                v_csr_addr := to_integer(unsigned(trig_b_i(4 downto 0)));
+              end if;
               if v_csr_addr = CSR_STATUS then
                 if op_a_reg(0) = '0' then
                   wcoll_sticky <= '0';
@@ -269,6 +480,48 @@ begin
               elsif v_csr_addr = CSR_RF_SINK then
                 rf_sink_en_reg  <= op_a_reg(6);
                 rf_sink_idx_reg <= op_a_reg(RF_ADDR_W-1 downto 0);
+              elsif G_PRIV_EN then
+                case v_csr_addr is
+                  when CSR_MSTATUS_ADDR  => mstatus_reg  <= op_a_reg;
+                  when CSR_MTVEC_ADDR    => mtvec_reg    <= op_a_reg;
+                  when CSR_MEPC_ADDR     => mepc_reg     <= op_a_reg;
+                  when CSR_MCAUSE_ADDR   => mcause_reg   <= op_a_reg;
+                  when CSR_MTVAL_ADDR    => mtval_reg    <= op_a_reg;
+                  when CSR_MIE_ADDR      => mie_reg      <= op_a_reg;
+                  when CSR_MSCRATCH_ADDR => mscratch_reg <= op_a_reg;
+                  when CSR_MEDELEG_ADDR  => medeleg_reg  <= op_a_reg;
+                  when CSR_MIDELEG_ADDR  => mideleg_reg  <= op_a_reg;
+                  when CSR_SSTATUS_ADDR  => mstatus_reg  <= (mstatus_reg and (not SSTATUS_MASK)) or (op_a_reg and SSTATUS_MASK);
+                  when CSR_STVEC_ADDR    => stvec_reg    <= op_a_reg;
+                  when CSR_SEPC_ADDR     => sepc_reg     <= op_a_reg;
+                  when CSR_SCAUSE_ADDR   => scause_reg   <= op_a_reg;
+                  when CSR_STVAL_ADDR    => stval_reg    <= op_a_reg;
+                  when CSR_SSCRATCH_ADDR => sscratch_reg <= op_a_reg;
+                  when others => null;
+                end case;
+              end if;
+
+            when GCU_OP_SYS =>
+              if G_PRIV_EN then
+                if trig_b_i(1 downto 0) = "10" and priv_mode_reg = PRIV_M then -- MRET
+                  v_target       := mepc_reg;
+                  priv_mode_reg  <= mstatus_reg(12 downto 11);
+                  mstatus_reg(3) <= mstatus_reg(7); -- MIE <= MPIE
+                  mstatus_reg(7) <= '1';            -- MPIE <= 1
+                  mstatus_reg(12 downto 11) <= PRIV_U;
+                  redir_pend_reg <= '1';
+                  redir_pc_reg   <= v_target;
+                  v_trig_br      := true;
+                elsif trig_b_i(1 downto 0) = "11" and priv_mode_reg /= PRIV_U then -- SRET
+                  v_target       := sepc_reg;
+                  priv_mode_reg  <= '0' & mstatus_reg(8);
+                  mstatus_reg(1) <= mstatus_reg(5); -- SIE <= SPIE
+                  mstatus_reg(5) <= '1';            -- SPIE <= 1
+                  mstatus_reg(8) <= '0';            -- SPP <= U
+                  redir_pend_reg <= '1';
+                  redir_pc_reg   <= v_target;
+                  v_trig_br      := true;
+                end if;
               end if;
 
             when others =>

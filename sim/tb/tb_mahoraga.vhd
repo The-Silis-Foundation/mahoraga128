@@ -17,7 +17,10 @@ entity tb_mahoraga is
     G_IMEM_ADDR_W  : natural := 10;
     G_STALL_STRESS : boolean := false;
     G_STALL_SEED   : natural := 16#ACE1#;
-    G_ALU_LATENCY  : integer range 1 to 2 := 2
+    G_ALU_LATENCY  : integer range 1 to 2 := 2;
+    G_PRIV_EN      : boolean := false;
+    G_FAULT_PC     : natural := 16#7FFFFFFF#;
+    G_IRQ_PC       : natural := 16#7FFFFFFF#
   );
 end entity tb_mahoraga;
 
@@ -53,9 +56,34 @@ architecture sim of tb_mahoraga is
   signal last_rf_wd   : std_logic_vector(XLEN-1 downto 0) := (others => '0');
   signal last_rf_wa   : rf_idx_t := (others => '0');
   signal rf_write_cnt : natural := 0;
+  signal tb_dmem_fault : std_logic := '0';
+  signal tb_irq_timer  : std_logic := '0';
+  signal fault_fired   : boolean := false;
+  signal irq_fired     : boolean := false;
 begin
 
   clk <= not clk after CLK_PERIOD / 2 when not sim_done else '0';
+
+  -- Deterministic one-shot fault / timer IRQ stimulus (active only when G_PRIV_EN = true)
+  tb_dmem_fault <= '1' when (G_PRIV_EN and not fault_fired and dbg_val = '1' and to_integer(unsigned(dbg_pc)) = G_FAULT_PC) else '0';
+  tb_irq_timer  <= '1' when (G_PRIV_EN and not irq_fired and dbg_val = '1' and to_integer(unsigned(dbg_pc)) = G_IRQ_PC) else '0';
+
+  p_priv_oneshot : process (clk)
+  begin
+    if rising_edge(clk) then
+      if rst = '1' then
+        fault_fired <= false;
+        irq_fired   <= false;
+      else
+        if tb_dmem_fault = '1' then
+          fault_fired <= true;
+        end if;
+        if tb_irq_timer = '1' then
+          irq_fired <= true;
+        end if;
+      end if;
+    end if;
+  end process p_priv_oneshot;
 
   gen_no_stall : if not G_STALL_STRESS generate
     u_dut : entity work.mahoraga_top_min
@@ -66,13 +94,17 @@ begin
         DMEM_ADDR_W    => 12,
         IMEM_INIT_FILE => G_IMEM_FILE,
         DMEM_INIT_FILE => G_DMEM_FILE,
-        G_ALU_LATENCY  => G_ALU_LATENCY
+        G_ALU_LATENCY  => G_ALU_LATENCY,
+        G_PRIV_EN      => G_PRIV_EN
       )
       port map (
-        clk_i       => clk,
-        rst_i       => rst,
-        imem_req_o  => imem_req,
-        dmem_req_o  => dmem_req,
+        clk_i             => clk,
+        rst_i             => rst,
+        imem_req_o        => imem_req,
+        dmem_req_o        => dmem_req,
+        irq_timer_i       => tb_irq_timer,
+        dmem_fault_i      => tb_dmem_fault,
+        dmem_fault_addr_i => x"DEAD0004",
         halted_o    => halted,
         dbg_val_o   => dbg_val,
         dbg_pc_o    => dbg_pc,
@@ -157,16 +189,20 @@ begin
         INT_DMEM_EN => false,
         IMEM_ADDR_W   => G_IMEM_ADDR_W,
         DMEM_ADDR_W   => 12,
-        G_ALU_LATENCY => G_ALU_LATENCY
+        G_ALU_LATENCY => G_ALU_LATENCY,
+        G_PRIV_EN     => G_PRIV_EN
       )
       port map (
-        clk_i       => clk,
-        rst_i       => rst,
-        imem_req_o  => imem_req,
-        imem_rsp_i  => imem_rsp,
-        dmem_req_o  => dmem_req,
-        dmem_rsp_i  => dmem_rsp,
-        ext_wcoll_i => ext_wcoll,
+        clk_i             => clk,
+        rst_i             => rst,
+        imem_req_o        => imem_req,
+        imem_rsp_i        => imem_rsp,
+        dmem_req_o        => dmem_req,
+        dmem_rsp_i        => dmem_rsp,
+        ext_wcoll_i       => ext_wcoll,
+        irq_timer_i       => tb_irq_timer,
+        dmem_fault_i      => tb_dmem_fault,
+        dmem_fault_addr_i => x"DEAD0004",
         halted_o    => halted,
         dbg_val_o   => dbg_val,
         dbg_pc_o    => dbg_pc,

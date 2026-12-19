@@ -68,9 +68,14 @@ test-generics: lint
 		$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 $$f || exit 1; \
 	done
 	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 mahoraga_top_min
-	@echo "=== [7/7] G_ALU_LATENCY=1 ==="
+	@echo "=== [7/8] G_ALU_LATENCY=1 ==="
 	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) -gG_ALU_LATENCY=1 mahoraga_top_min
-	@echo "=== ALL 7 GENERIC CONFIGURATIONS COMPILED & ELABORATED CLEANLY ==="
+	@echo "=== [8/8] G_PRIV_EN=true ==="
+	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) -gG_PRIV_EN=true mahoraga_top_min
+	@echo "=== ALL 8 GENERIC CONFIGURATIONS COMPILED & ELABORATED CLEANLY ==="
+
+test-priv: lint
+	python3 tools/run_priv_test.py
 
 compiler-gen:
 	python3 sw/compiler/idf_compiler_maker.py --gen-only

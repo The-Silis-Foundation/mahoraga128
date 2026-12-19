@@ -46,7 +46,7 @@ SHIFT_OPS = [
 ]
 MUL_OPS = ["MUL", "MULH", "MULHU", "MULHSU", "MAC", "DOT", "DIV", "DIVU", "REM", "REMU"]
 LSU_OPS = ["LD_B", "LD_BU", "LD_H", "LD_HU", "LD_W", "ST_B", "ST_H", "ST_W", "LD_D", "ST_D"]
-GCU_OPS = ["JUMP", "CALL", "TBL_BASE", "TBL_JUMP", "CSR_RD", "CSR_WR"]
+GCU_OPS = ["JUMP", "CALL", "TBL_BASE", "TBL_JUMP", "CSR_RD", "CSR_WR", "SYS"]
 
 BUS_DST_MAP: List[Dict[str, int]] = [
     # BUS0 (5b)
@@ -93,8 +93,8 @@ BUS_DST_MAP: List[Dict[str, int]] = [
     # BUS6 (4b)
     {
         "NONE": 0, "RFW0": 1, "RF_IND": 2, "GCU0.A": 3,
-        **{f"GCU0.TRIG_{op}": 4 + i for i, op in enumerate(GCU_OPS)},
-        "RFW1": 10, "B0": 11, "B1": 12,
+        **{f"GCU0.TRIG_{op}": 4 + i for i, op in enumerate(GCU_OPS[:6])},
+        "RFW1": 10, "B0": 11, "B1": 12, "GCU0.TRIG_SYS": 13,
     },
     # BUS7 (3b)
     {

@@ -36,6 +36,7 @@ DEFAULT_ARCH: Dict[str, Any] = {
     "rf_b_size": 32,
     "bool_rf_size": 2,
     "alu_latency": 2,
+    "priv_en": False,
 }
 
 # Hard encoding ceiling of Mahoraga v0.5.1 fixed 128-bit instruction bundle:
@@ -46,6 +47,7 @@ MAX_128B_BUSES = 8
 def format_vhdl_generics(cfg: Dict[str, Any]) -> str:
     div_b = "true" if cfg["div_en"] else "false"
     ind_b = "true" if cfg["rf_indirect_en"] else "false"
+    priv_b = "true" if cfg.get("priv_en", False) else "false"
     return "\n".join([
         f"-- mahoraga_pkg.vhd constants (compile-time):",
         f"--   XLEN         => {cfg['xlen']}",
@@ -57,7 +59,8 @@ def format_vhdl_generics(cfg: Dict[str, Any]) -> str:
         "generic map (",
         f"  G_FU_DIV_EN      => {div_b},",
         f"  G_RF_INDIRECT_EN => {ind_b},",
-        f"  G_ALU_LATENCY    => {cfg.get('alu_latency', 2)}",
+        f"  G_ALU_LATENCY    => {cfg.get('alu_latency', 2)},",
+        f"  G_PRIV_EN        => {priv_b}",
         ")",
     ])
 
@@ -76,6 +79,8 @@ def main() -> int:
     ap.add_argument("--rf-ind", dest="rf_ind_en", action="store_true", default=None, help="Enable RF_IND indirect indexing")
     ap.add_argument("--no-rf-ind", dest="rf_ind_en", action="store_false", help="Disable RF_IND indirect indexing")
     ap.add_argument("--alu-lat", dest="alu_latency", type=int, choices=[1, 2], default=None, help="ALU_SWAR pipeline latency in cycles (1 or 2)")
+    ap.add_argument("--priv", dest="priv_en", action="store_true", default=None, help="Enable M/S/U privilege modes and precise traps (G_PRIV_EN=true)")
+    ap.add_argument("--no-priv", dest="priv_en", action="store_false", help="Disable privilege/trap logic (G_PRIV_EN=false)")
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / "build" / "compiler_param", help="Output directory")
     ap.add_argument("--emit-vhdl-generics", action="store_true", help="Print matching mahoraga_core VHDL generic map")
     ap.add_argument("--adf-only", action="store_true", help="Allow generating ADF for >8-bus exploration (skip 128b check)")
@@ -107,6 +112,8 @@ def main() -> int:
         cfg["rf_indirect_en"] = args.rf_ind_en
     if args.alu_latency is not None:
         cfg["alu_latency"] = args.alu_latency
+    if args.priv_en is not None:
+        cfg["priv_en"] = args.priv_en
 
     if cfg["bus_count"] > MAX_128B_BUSES and not args.adf_only:
         print(

@@ -18,7 +18,8 @@ entity mahoraga_top_min is
     G_FU_DIV_EN      : boolean := FU_DIV_EN;
     G_RF_INDIRECT_EN : boolean := RF_INDIRECT_EN;
     G_SWAR_NIBBLE_EN : boolean := SWAR_NIBBLE_EN;
-    G_ALU_LATENCY    : integer range 1 to 2 := 2
+    G_ALU_LATENCY    : integer range 1 to 2 := 2;
+    G_PRIV_EN        : boolean := false
   );
   port (
     clk_i       : in  std_logic;
@@ -30,8 +31,13 @@ entity mahoraga_top_min is
     dmem_req_o  : out dmem_req_arr_t;
     dmem_rsp_i  : in  dmem_rsp_arr_t := (others => (rdata => (others => '0'), ready => '1', err => '0'));
     -- External diagnostic / event
-    ext_wcoll_i : in  std_logic := '0';
-    event_i     : in  std_logic := '0';
+    ext_wcoll_i       : in  std_logic := '0';
+    event_i           : in  std_logic := '0';
+    irq_timer_i       : in  std_logic := '0';
+    irq_ext_i         : in  std_logic := '0';
+    imem_fault_i      : in  std_logic := '0';
+    dmem_fault_i      : in  std_logic := '0';
+    dmem_fault_addr_i : in  xlen_t := (others => '0');
     -- Status & Trace
     halted_o    : out std_logic;
     dbg_val_o   : out std_logic;
@@ -97,7 +103,8 @@ begin
       G_FU_DIV_EN      => G_FU_DIV_EN,
       G_RF_INDIRECT_EN => G_RF_INDIRECT_EN,
       G_SWAR_NIBBLE_EN => G_SWAR_NIBBLE_EN,
-      G_ALU_LATENCY    => G_ALU_LATENCY
+      G_ALU_LATENCY    => G_ALU_LATENCY,
+      G_PRIV_EN        => G_PRIV_EN
     )
     port map (
       clk_i       => clk_i,
@@ -106,8 +113,13 @@ begin
       imem_rsp_i  => core_imem_rsp,
       dmem_req_o  => core_dmem_req,
       dmem_rsp_i  => core_dmem_rsp,
-      lsu_wcoll_i => core_wcoll,
-      event_i     => event_i,
+      lsu_wcoll_i       => core_wcoll,
+      event_i           => event_i,
+      irq_timer_i       => irq_timer_i,
+      irq_ext_i         => irq_ext_i,
+      imem_fault_i      => imem_fault_i,
+      dmem_fault_i      => dmem_fault_i,
+      dmem_fault_addr_i => dmem_fault_addr_i,
       halted_o    => halted_o,
       dbg_val_o   => dbg_val_o,
       dbg_pc_o    => dbg_pc_o,

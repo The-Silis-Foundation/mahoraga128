@@ -112,6 +112,29 @@ package mahoraga_pkg is
   constant CSR_MFEAT0_ADDR  : natural := 16#10#;
   constant CSR_MFEAT1_ADDR  : natural := 16#11#;
 
+  -- Privilege levels (G_PRIV_EN = true)
+  constant PRIV_U : std_logic_vector(1 downto 0) := "00";
+  constant PRIV_S : std_logic_vector(1 downto 0) := "01";
+  constant PRIV_M : std_logic_vector(1 downto 0) := "11";
+
+  -- Trap / Privilege CSR Addresses (0x40..0x5F, active when G_PRIV_EN = true)
+  constant CSR_MSTATUS_ADDR  : natural := 16#40#;
+  constant CSR_MTVEC_ADDR    : natural := 16#41#;
+  constant CSR_MEPC_ADDR     : natural := 16#42#;
+  constant CSR_MCAUSE_ADDR   : natural := 16#43#;
+  constant CSR_MTVAL_ADDR    : natural := 16#44#;
+  constant CSR_MIE_ADDR      : natural := 16#45#;
+  constant CSR_MIP_ADDR      : natural := 16#46#;
+  constant CSR_MSCRATCH_ADDR : natural := 16#47#;
+  constant CSR_MEDELEG_ADDR  : natural := 16#48#;
+  constant CSR_MIDELEG_ADDR  : natural := 16#49#;
+  constant CSR_SSTATUS_ADDR  : natural := 16#50#;
+  constant CSR_STVEC_ADDR    : natural := 16#51#;
+  constant CSR_SEPC_ADDR     : natural := 16#52#;
+  constant CSR_SCAUSE_ADDR   : natural := 16#53#;
+  constant CSR_STVAL_ADDR    : natural := 16#54#;
+  constant CSR_SSCRATCH_ADDR : natural := 16#55#;
+
   constant LANE_1X : lane_mode_t := "00";
   constant LANE_2X : lane_mode_t := "01";
   constant LANE_4X : lane_mode_t := "10";
@@ -215,6 +238,7 @@ package mahoraga_pkg is
   constant GCU_OP_TBL_JUMP    : std_logic_vector(2 downto 0) := "011";
   constant GCU_OP_CSR_RD      : std_logic_vector(2 downto 0) := "100";
   constant GCU_OP_CSR_WR      : std_logic_vector(2 downto 0) := "101";
+  constant GCU_OP_SYS         : std_logic_vector(2 downto 0) := "110";
 
   -- ---------------------------------------------------------------------------
   -- Global Source & Destination Socket IDs (Decoded from Per-Bus Local Maps)
