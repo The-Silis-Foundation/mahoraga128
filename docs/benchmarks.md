@@ -378,3 +378,17 @@ Splitting `rtl/core/mmu_sv32.vhd` into 1-entry registered L0 micro-TLBs (`last_i
 | **`Mahoraga tierC_linux_lat2`** (`8B`, `Lat=2`) | 9,648 | 3,240 | 4 | 0* | **75.80 MHz** | HW Sv32 (`TLB=16`) + Priv | Core only (`Lat=1` `tierC` = `54.17 MHz`: `107.21 s` / `0.554 MIPS` for 5.81B-cyc Sv32 boot) |
 
 *\*Core-only OOC figure excludes SoC `IMEM`/`DMEM` BRAMs (`mahoraga_linux_soc` uses external `RAMB36` for emulator code + cache/TLB). Notice the architectural tradeoff: `Mahoraga` achieves **full `CONFIG_MMU=y` Sv32 Linux boot via software-defined emulation** with zero hardcoded RISC-V decode logic (`~0.55 MIPS` @ `54.17 MHz` `Lat=1`, `97.83 HCPI` in Sv32 mode vs. `16.21 HCPI` on cached `adapt_rv32ima_cached`), whereas native RISC-V silicon (`VexRiscv GenFull` @ `1,859` LUTs / `115.64 MHz`) remains an order of magnitude smaller and faster for general-purpose scalar Linux.*
+
+### 13.4 Phase 1 — Native RV Linux Boot Harness Audit (`v0.7` Prep)
+
+Each reference baseline's existing Verilator harness (under gitignored `build/arena_refs/sim_*`) was audited for booting the exact same `build/linux_sv32/vmlinux.bin` (`0x80400000`, `CONFIG_MMU=y` RV32IMA Sv32 Linux 5.0.0) + OpenSBI payload:
+
+| Core | Existing Harness | ISA / Privilege in Generated RTL | Native Linux Boot Measurement (`0x80400000 → / #`) | Exact Status / Reason |
+| :--- | :--- | :--- | :---: | :--- |
+| **`Mahoraga v0.6`** (`rv32nommu` emu) | `mahoraga_fast_sim` (`--linux-soc`) | Software RV32IMA+Zicsr (`M/U`), 64 MiB RAM + CLINT + 8250 UART | **PASS:** `3.50B` cyc / `60.41M` insns (**`57.94 HCPI`**) | Booted Linux 6.5.12 to `~ #` (`104.59 s` host sim @ `33.47 Mcyc/s`) |
+| **`Mahoraga v0.6`** (`Sv32` emu) | `mahoraga_fast_sim` (`--linux-soc`) | Software RV32IMA+Zicsr (`M/S/U` + Sv32 + SBI), 64 MiB RAM + CLINT + 8250 UART | **PASS:** `5.81B` cyc / `59.37M` insns (**`97.83 HCPI`**) | Booted Linux 5.0.0 to `/ #` (`182.94 s` host sim @ `31.75 Mcyc/s`; `107.21 s` @ `54.17 MHz`) |
+| **`VexRiscv GenFull`** | `sim_vexriscv/tb_vexriscv.cpp` (256 KiB bare-metal RAM) | `MmuPlugin` (`satp`), **M-mode only** (`CsrPluginConfig.small`, no `sstatus`/`stvec`/`sret`, no `RV32A` atomics) | *N/A — harness/config lacks S-mode & `RV32A`* | Cannot boot `rv32ima` Sv32 Linux without regenerating Scala config with `CsrPluginConfig.linuxMinimal` + `Atomic` + UART/CLINT |
+| **`CV32A6`** | `sim_cva6/tb_cva6.cpp` (256 KiB AXI4 RAM) | `RV32IMAC` + Sv32 (`cva6_wrap.sv`) | *N/A — harness lacks UART/CLINT/64 MiB RAM & prebuilt binary* | `Vcva6_wrap__ALL.a` not present locally; existing TB has no UART/CLINT or OpenSBI loader |
+| **`NaxRiscv OoO`** | `sim_naxriscv/tb_naxriscv.cpp` (256 KiB RAM; standalone `tb_naxriscv_linux.cpp` probed w/ `VNaxRiscv__ALL.a` at `0.37 Mcyc/s`) | Full `RV32IMA` + `PrivilegedPlugin` + `Lsu2Plugin` atomics + `peripheralBus` | *Blocked (3-attempt cap; `uart_tx=0` after 5M cyc)* | Fetches OpenSBI from `0x80000000..0x80000740`, but generated `VNaxRiscv` peripheral bus did not emit MMIO/UART or reach `0x80400000` (needs SoC-configured NaxRiscv MMIO map) |
+
+*Note: Remote build host was unreachable during this pass (`SSH banner exchange timeout`); all checks above ran strictly against local `build/arena_refs/` artifacts with zero fabricated CPI or boot-time numbers.*
