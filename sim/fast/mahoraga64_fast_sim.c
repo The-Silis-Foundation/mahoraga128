@@ -115,6 +115,8 @@ typedef struct {
     uint64_t mtime, mtimecmp;
     uint32_t mtime_div, mtime_div_cnt;
     uint32_t plic_prio, plic_pending, plic_enable, plic_threshold;
+    uint8_t  uart_ier, uart_lcr, uart_mcr;
+    uint32_t uart_irq_cooldown;
     FILE    *uart_out;
     const char *stdin_buf;
     size_t  stdin_len, stdin_pos;
@@ -281,10 +283,21 @@ static uint64_t mem_read(Sim64 *s, uint64_t va, unsigned width) {
 
     if ((addr & ~0xFFULL) == UART_BASE) {
         uint64_t off = addr & 0xFFULL;
-        if (off == 0u && s->stdin_buf && s->stdin_pos < s->stdin_len)
+        int rx_ready = (s->stdin_buf && s->stdin_pos < s->stdin_len);
+        if (off == 0u && rx_ready) {
+            s->uart_irq_cooldown = 0;
             return (uint64_t)(unsigned char)s->stdin_buf[s->stdin_pos++];
+        }
+        if (off == 1u)
+            return (uint64_t)s->uart_ier;
+        if (off == 2u)
+            return (rx_ready && (s->uart_ier & 1u)) ? 0x04ULL : 0x01ULL; // IIR: RDA / none
+        if (off == 3u)
+            return (uint64_t)s->uart_lcr;
+        if (off == 4u)
+            return (uint64_t)s->uart_mcr;
         if (off == 5u)
-            return (s->stdin_buf && s->stdin_pos < s->stdin_len) ? 0x61ULL : 0x60ULL; // DR | THRE | TEMT
+            return rx_ready ? 0x61ULL : 0x60ULL; // DR | THRE | TEMT
         return 0ULL;
     }
     if ((addr & ~0xFFFFULL) == CLINT_BASE) {
@@ -295,11 +308,12 @@ static uint64_t mem_read(Sim64 *s, uint64_t va, unsigned width) {
     }
     if ((addr & ~0xFFFFFFULL) == PLIC_BASE) {
         uint64_t off = addr & 0xFFFFFFULL;
+        int rx_ready = (s->stdin_buf && s->stdin_pos < s->stdin_len && (s->uart_ier & 1u));
         if (off == 0x000004u) return s->plic_prio;
-        if (off == 0x001000u) return s->plic_pending;
+        if (off == 0x001000u) return rx_ready ? 2ULL : 0ULL;
         if (off == 0x002000u) return s->plic_enable;
         if (off == 0x200000u) return s->plic_threshold;
-        if (off == 0x200004u) return 0ULL; // claim
+        if (off == 0x200004u) return rx_ready ? 1ULL : 0ULL; // claim IRQ 1
         return 0ULL;
     }
 
@@ -317,9 +331,16 @@ static void mem_write(Sim64 *s, uint64_t va, unsigned width, uint64_t val) {
     if (fault) { raise_pf(s, 15ULL, va); return; }
 
     if ((addr & ~0xFFULL) == UART_BASE) {
-        if ((addr & 0xFFULL) == 0u && s->uart_out) {
+        uint64_t off = addr & 0xFFULL;
+        if (off == 0u && s->uart_out) {
             fputc((int)(val & 0xFFu), s->uart_out);
             fflush(s->uart_out);
+        } else if (off == 1u) {
+            s->uart_ier = (uint8_t)(val & 0xFFu);
+        } else if (off == 3u) {
+            s->uart_lcr = (uint8_t)(val & 0xFFu);
+        } else if (off == 4u) {
+            s->uart_mcr = (uint8_t)(val & 0xFFu);
         }
         return;
     }
@@ -497,19 +518,23 @@ static int step(Sim64 *s, FILE *trace) {
         s->lsu_rsp_pend = 0;
     }
 
-    // CLINT supervisor timer interrupt injection (when SSTATUS.SIE=1 and stvec!=0)
-    if (!s->rep_act && !s->redirect_pend && s->stvec && s->irq_saved_sp == 0 &&
-        s->mtime >= s->mtimecmp && (s->mstatus & 2ULL)) {
-        // Snapshot live TTA FU transport latches so async IRQ is 100% transparent
-        save_tta_latches(s);
-
-        s->sepc = s->pc_fetch;
-        s->scause = (1ULL << 63) | 5ULL;
-        s->stval = 0ULL;
-        s->mstatus = (s->mstatus & ~(2ULL | 32ULL | 256ULL)) | 32ULL |
-                     (((uint64_t)(s->priv & 1u)) << 8);
-        s->priv = 1u;
-        s->pc_fetch = s->stvec;
+    // CLINT supervisor timer (5) & PLIC UART RX external (9) interrupt injection
+    if (s->uart_irq_cooldown > 0) s->uart_irq_cooldown--;
+    if (!s->rep_act && !s->redirect_pend && s->stvec && s->irq_saved_sp == 0 && (s->mstatus & 2ULL)) {
+        int timer_pend = (s->mtime >= s->mtimecmp);
+        int uart_pend  = (!timer_pend && s->uart_irq_cooldown == 0 &&
+                          (s->uart_ier & 1u) && s->stdin_buf && s->stdin_pos < s->stdin_len);
+        if (timer_pend || uart_pend) {
+            if (uart_pend) s->uart_irq_cooldown = 200000u;
+            save_tta_latches(s);
+            s->sepc = s->pc_fetch;
+            s->scause = (1ULL << 63) | (timer_pend ? 5ULL : 9ULL);
+            s->stval = 0ULL;
+            s->mstatus = (s->mstatus & ~(2ULL | 32ULL | 256ULL)) | 32ULL |
+                         (((uint64_t)(s->priv & 1u)) << 8);
+            s->priv = 1u;
+            s->pc_fetch = s->stvec;
+        }
     }
 
     // Select active bundle & PC
