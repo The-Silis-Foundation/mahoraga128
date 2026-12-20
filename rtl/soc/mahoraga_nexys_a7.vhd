@@ -24,7 +24,10 @@ entity mahoraga_nexys_a7 is
     G_ALU_LATENCY  : integer range 1 to 2 := 2;
     G_PRIV_EN      : boolean := false;
     G_MMU_EN       : boolean := false;
-    G_TLB_ENTRIES  : integer := 16
+    G_TLB_ENTRIES  : integer := 16;
+    G_ATOMIC_EN    : boolean := false;
+    G_BP_EN        : boolean := false;
+    G_BTB_ENTRIES  : natural := 64
   );
   port (
     clk_i     : in  std_logic;                      -- 100 MHz board oscillator (E3)
@@ -148,7 +151,10 @@ begin
       G_ALU_LATENCY    => G_ALU_LATENCY,
       G_PRIV_EN        => G_PRIV_EN,
       G_MMU_EN         => G_MMU_EN,
-      G_TLB_ENTRIES    => G_TLB_ENTRIES
+      G_TLB_ENTRIES    => G_TLB_ENTRIES,
+      G_ATOMIC_EN      => G_ATOMIC_EN,
+      G_BP_EN          => G_BP_EN,
+      G_BTB_ENTRIES    => G_BTB_ENTRIES
     )
     port map (
       clk_i       => div_clk,

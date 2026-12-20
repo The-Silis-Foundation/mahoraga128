@@ -392,3 +392,32 @@ Each reference baseline's existing Verilator harness (under gitignored `build/ar
 | **`NaxRiscv OoO`** | `sim_naxriscv/tb_naxriscv.cpp` (256 KiB RAM; standalone `tb_naxriscv_linux.cpp` probed w/ `VNaxRiscv__ALL.a` at `0.37 Mcyc/s`) | Full `RV32IMA` + `PrivilegedPlugin` + `Lsu2Plugin` atomics + `peripheralBus` | *Blocked (3-attempt cap; `uart_tx=0` after 5M cyc)* | Fetches OpenSBI from `0x80000000..0x80000740`, but generated `VNaxRiscv` peripheral bus did not emit MMIO/UART or reach `0x80400000` (needs SoC-configured NaxRiscv MMIO map) |
 
 *Note: Remote build host was unreachable during this pass (`SSH banner exchange timeout`); all checks above ran strictly against local `build/arena_refs/` artifacts with zero fabricated CPI or boot-time numbers.*
+
+---
+
+## 14. `v0.7`–`v0.9` Scalable IP PPA Sweep (Vivado 2024.1 OOC, `xc7a100tcsg324-1`, `G_ALU_LATENCY=2`)
+
+### 14.1 5-Tier Out-of-Context Synthesis & P&R Results
+
+Synthesized directly from repository RTL (`8709fc5`) with binary-search `FMAX_FINAL` timing closure on `xc7a100tcsg324-1` (`G_ALU_LATENCY=2`, `G_CACHE_EN=false`):
+
+| Tier | Configuration | Slice LUTs (Logic / LUTRAM) | Slice FFs | `DSP48E1` | BRAM | Achieved $f_{\max}$ (WNS) | Power (Tot / Dyn) | Top Critical Path / Notes |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`tierA_pico_b64`** | `XLEN=32`, `4B/1ALU/1LSU/0MUL`, `64b`, all optional off | **4,526** (`4,438` / `88`) | **788** | **0** | 0 | **102.99 MHz** (`+0.182 ns` @ `101.09 MHz`) | 0.098 W / 0.014 W | Zero OS/MMU/BP/SMT overhead proven |
+| **`tierC_linux_lat2`** | `XLEN=32`, `8B/2ALU/2LSU/1MUL`, `128b`, `PRIV+MMU(Sv32)` | **9,591** (`9,503` / `88`) | 3,214 | 4 | 0 | **76.32 MHz** (`+0.314 ns` @ `74.53 MHz`) | 0.097 W / 0.013 W | `eff_addr_reg` + L0 perm pre-decode removed `mmu_sv32` from crit path (`u_rf/ind_vec_reg → satp_reg/CE`) |
+| **`tierB_linux_lat2_b64`** | `XLEN=32`, `4B/1ALU/1LSU/1MUL`, `64b`, `PRIV+MMU(Sv32)+ATOMIC+BP` | 10,032 (`9,944` / `88`) | 7,284 | 4 | 0 | **64.30 MHz** (`+0.096 ns` @ `63.91 MHz`) | 0.098 W / 0.014 W | `u_gcu`: `4,438` LUT / `5,166` FF (`btb_reg` inferred as FFs due to full reset on `FENCE.I`; `pc_fetch_reg → pc_fetch_reg/D`) |
+| **`tierB_linux64_sv39`** | `XLEN=64`, `4B/1ALU/1LSU/1MUL`, `64b`, `PRIV+MMU(Sv39)+ATOMIC+BP` | 20,921 (`20,745` / `176`) | 13,937 | 16 | 0 | **56.08 MHz** (`+0.046 ns` @ `55.94 MHz`) | 0.109 W / 0.025 W | `u_mmu39`: `1,633` LUT / `1,876` FF; `u_gcu`: `7,530` LUT / `10,101` FF (`req_pend → btb_reg/CE`) |
+| **`tierC_smt`** | `XLEN=32`, `8B/2ALU/2LSU/1MUL`, `128b`, `PRIV+MMU(Sv32)+ATOMIC+BP+SMT` | 12,412 (`12,324` / `88`) | 7,705 | 4 | 0 | **65.28 MHz** (`+0.329 ns` @ `63.91 MHz`) | 0.103 W / 0.019 W | `u_gcu`: `4,636` LUT / `5,190` FF; `u_smt`: `21` LUT / `2` FF\* (`req_pend → req_pend/D`) |
+
+> **Key Takeaways:**
+> - **`eff_addr_reg` + L0 perm pre-decode vs. `d9d0627` (`tierC_linux_lat2`):** LUTs dropped `9,648 → 9,591` (**-57**), FFs dropped `3,240 → 3,214` (**-26**), `u_mmu` dropped `911 → 904` LUTs, and achieved $f_{\max}$ improved `75.80 → 76.32 MHz` with `mmu_sv32` completely off the critical path.
+> - **`BTB` optimization opportunity:** Separating `btb_valid` (64 FFs) from `btb_tag`/`btb_target` (reset-free LUTRAM/BRAM) will reclaim ~3,000–4,000 LUTs / ~4,500–9,500 FFs on `BP`-enabled configs (`tierB_linux_lat2_b64`, `tierB_linux64_sv39`, `tierC_smt`).
+> - **\*`u_smt` note:** In `8709fc5`, `smt_ctrl`'s drain-barrier FSM and `GCU1` + round-robin arbiters are verified in `tb_smt` (`make test-smt`), while `mahoraga_core.vhd` ties `h1_a_we_i`, `h1_trig_we_i`, `mul_req1_i`, and `shf_req1_i` to `'0'`, so Vivado trimmed unused `GCU1` datapath logic down to `21` LUTs / `2` FFs in core-only OOC.
+
+### 14.2 Live Nexys A7-100T Silicon Verification (`v0.9`, `50.00 MHz`)
+
+Built from `rtl/soc/mahoraga_nexys_a7.vhd` (`IMEM_ADDR_W=10`, `DMEM_ADDR_W=12`, `G_ALU_LATENCY=2`, `G_PRIV_EN=true`, `G_ATOMIC_EN=true`) and programmed over JTAG via Vivado 2024.1 Hardware Manager:
+
+| Silicon Run | Configuration | Slice LUTs (Logic / LUTRAM) | FFs | BRAM | DSP | Timing WNS @ 50 MHz | Live UART Capture (`115200-8N1`) | GHDL Lockstep Match |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- | :---: |
+| **`test_atomic.s`** | `8B`, `Lat=2`, `PRIV=true`, `ATOMIC=true` | **7,505** (`7,417` / `88`) | 1,839 | 5.5 | 0 | **`+2.439 ns`** | `SUM=00000007 CYC=0000004B` | **PASS (`75 / 75` cyc, 1:1)** |
