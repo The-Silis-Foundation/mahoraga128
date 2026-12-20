@@ -218,12 +218,18 @@ test-bp: lint
 	python3 -c "off=len([l for l in open('$(BUILD_DIR)/test_bp_off.txt') if l.strip()]); on=len([l for l in open('$(BUILD_DIR)/test_bp_on.txt') if l.strip()]); assert on < off, f'BP did not reduce cycles: on={on} off={off}'; print(f'[test-bp] PASS (G_BP_EN=false: {off} cyc -> G_BP_EN=true: {on} cyc, saved {off-on} cycles)')"
 
 test-smt: lint
-	@echo "=== [1/2] Option C Split/Merge SMT (zero-stall) ==="
+	@echo "=== [1/3] Option C Split/Merge SMT unit TB (zero-stall) ==="
 	$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR) sim/tb/tb_smt.vhd
 	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) tb_smt
 	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_smt -gG_STALL_STRESS=false
-	@echo "=== [2/2] Option C Split/Merge SMT (G_STALL_STRESS=true) ==="
+	@echo "=== [2/3] Option C Split/Merge SMT unit TB (G_STALL_STRESS=true) ==="
 	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_smt -gG_STALL_STRESS=true
+	@echo "=== [3/3] End-to-end full-core SMT test (mahoraga_core, G_SMT_EN=true) ==="
+	python3 tools/asm/mahoraga_asm.py sw/tests/test_smt_core.s -o $(BUILD_DIR)/test_smt_core.hex
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/test_smt_core.hex \
+		-gG_TRACE_FILE=$(BUILD_DIR)/test_smt_core_rtl.txt \
+		-gG_MAX_CYCLES=400 -gG_PRIV_EN=true -gG_SMT_EN=true
 
 compiler-gen:
 	python3 sw/compiler/idf_compiler_maker.py --gen-only

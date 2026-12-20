@@ -165,20 +165,19 @@ architecture rtl of fu_gcu is
   end function;
   constant BP_OFF_BITS : natural := bp_clog2(G_BUNDLE_W / 8);
   constant BP_IDX_BITS : natural := bp_clog2(G_BTB_ENTRIES);
-  type btb_entry_t is record
-    valid  : std_logic;
-    tag    : xlen_t;
-    target : xlen_t;
-    ctr    : unsigned(1 downto 0);
-  end record;
-  constant BTB_ZERO : btb_entry_t := (
-    valid  => '0',
-    tag    => (others => '0'),
-    target => (others => '0'),
-    ctr    => "10"
-  );
-  type btb_arr_t is array (0 to G_BTB_ENTRIES - 1) of btb_entry_t;
-  signal btb_reg         : btb_arr_t := (others => BTB_ZERO);
+  type btb_xlen_arr_t is array (0 to G_BTB_ENTRIES - 1) of xlen_t;
+  type btb_ctr_arr_t  is array (0 to G_BTB_ENTRIES - 1) of std_logic_vector(1 downto 0);
+  -- Split valid bits (reset/FENCE.I-cleared FFs) from tag/target/ctr arrays
+  -- (no reset -> textbook distributed LUTRAM inference in Vivado/Yosys).
+  signal btb_valid_reg   : std_logic_vector(0 to G_BTB_ENTRIES - 1) := (others => '0');
+  signal btb_tag_ram     : btb_xlen_arr_t := (others => (others => '0'));
+  signal btb_tgt_ram     : btb_xlen_arr_t := (others => (others => '0'));
+  signal btb_ctr_ram     : btb_ctr_arr_t  := (others => "10");
+  signal bp_we_s         : std_logic := '0';
+  signal bp_widx_s       : natural range 0 to G_BTB_ENTRIES - 1 := 0;
+  signal bp_wtag_s       : xlen_t := (others => '0');
+  signal bp_wtgt_s       : xlen_t := (others => '0');
+  signal bp_wctr_s       : std_logic_vector(1 downto 0) := "10";
   signal pred_taken_reg  : std_logic := '0';
   signal pred_target_reg : xlen_t := (others => '0');
   signal pred_pc_reg     : xlen_t := (others => '0');
@@ -461,7 +460,8 @@ begin
         smt_mode_reg   <= '0';
         hart1_pc_reg   <= (others => '0');
         smt_mode_we_r  <= '0';
-        btb_reg        <= (others => BTB_ZERO);
+        btb_valid_reg  <= (others => '0');
+        bp_we_s        <= '0';
         pred_taken_reg <= '0';
         pred_target_reg <= (others => '0');
         pred_pc_reg    <= (others => '0');
@@ -496,12 +496,13 @@ begin
           op_a_reg <= a_data_i;
         end if;
 
-        -- Default clear redirect, sfence, fence.i & smt pulses
+        -- Default clear redirect, sfence, fence.i, bp & smt pulses
         redir_pend_reg <= '0';
         tbl_jump_pend  <= '0';
         sfence_reg     <= '0';
         fence_i_reg    <= '0';
         smt_mode_we_r  <= '0';
+        bp_we_s        <= '0';
         v_trig_br      := false;
         v_target       := trig_b_i;
         v_bp_hit_ok    := false;
@@ -552,15 +553,19 @@ begin
           case trig_op_i is
             when GCU_OP_JUMP =>
               if G_BP_EN then
-                btb_reg(v_bp_idx_ex).valid  <= '1';
-                btb_reg(v_bp_idx_ex).tag    <= pc_exec_reg;
-                btb_reg(v_bp_idx_ex).target <= v_target;
-                if btb_reg(v_bp_idx_ex).valid = '1' and btb_reg(v_bp_idx_ex).tag = pc_exec_reg then
-                  if btb_reg(v_bp_idx_ex).ctr /= "11" then
-                    btb_reg(v_bp_idx_ex).ctr <= btb_reg(v_bp_idx_ex).ctr + 1;
+                btb_valid_reg(v_bp_idx_ex) <= '1';
+                bp_we_s   <= '1';
+                bp_widx_s <= v_bp_idx_ex;
+                bp_wtag_s <= pc_exec_reg;
+                bp_wtgt_s <= v_target;
+                if btb_valid_reg(v_bp_idx_ex) = '1' and btb_tag_ram(v_bp_idx_ex) = pc_exec_reg then
+                  if btb_ctr_ram(v_bp_idx_ex) /= "11" then
+                    bp_wctr_s <= std_logic_vector(unsigned(btb_ctr_ram(v_bp_idx_ex)) + 1);
+                  else
+                    bp_wctr_s <= "11";
                   end if;
                 else
-                  btb_reg(v_bp_idx_ex).ctr <= "10";
+                  bp_wctr_s <= "10";
                 end if;
                 if pred_taken_reg = '1' and pred_pc_reg = pc_exec_reg and pred_target_reg = v_target then
                   -- Correctly predicted taken: zero redirect bubble!
@@ -749,14 +754,16 @@ begin
                 elsif trig_b_i(2 downto 0) = "101" then -- FENCE.I
                   fence_i_reg <= '1';
                   if G_BP_EN then
-                    btb_reg        <= (others => BTB_ZERO);
+                    btb_valid_reg  <= (others => '0');
+                    bp_we_s        <= '0';
                     pred_taken_reg <= '0';
                   end if;
                 end if;
               elsif trig_b_i(2 downto 0) = "101" then -- FENCE.I (also valid when G_PRIV_EN = false)
                 fence_i_reg <= '1';
                 if G_BP_EN then
-                  btb_reg        <= (others => BTB_ZERO);
+                  btb_valid_reg  <= (others => '0');
+                  bp_we_s        <= '0';
                   pred_taken_reg <= '0';
                 end if;
               end if;
@@ -768,9 +775,15 @@ begin
         -- Branch predictor mispredict check (predicted taken, actually fell through)
         if G_BP_EN and (not v_bp_hit_ok) and (not v_trig_br) and
            bundle_val_i = '1' and pred_taken_reg = '1' and pred_pc_reg = pc_exec_reg then
-          if btb_reg(v_bp_idx_ex).valid = '1' and btb_reg(v_bp_idx_ex).tag = pc_exec_reg then
-            if btb_reg(v_bp_idx_ex).ctr /= "00" then
-              btb_reg(v_bp_idx_ex).ctr <= btb_reg(v_bp_idx_ex).ctr - 1;
+          if btb_valid_reg(v_bp_idx_ex) = '1' and btb_tag_ram(v_bp_idx_ex) = pc_exec_reg then
+            bp_we_s   <= '1';
+            bp_widx_s <= v_bp_idx_ex;
+            bp_wtag_s <= btb_tag_ram(v_bp_idx_ex);
+            bp_wtgt_s <= btb_tgt_ram(v_bp_idx_ex);
+            if btb_ctr_ram(v_bp_idx_ex) /= "00" then
+              bp_wctr_s <= std_logic_vector(unsigned(btb_ctr_ram(v_bp_idx_ex)) - 1);
+            else
+              bp_wctr_s <= "00";
             end if;
           end if;
           v_bp_mispr     := true;
@@ -787,10 +800,10 @@ begin
           v_bp_tgt_fe := (others => '0');
           if G_BP_EN then
             v_bp_idx_fe := to_integer(unsigned(pc_fetch_reg(BP_OFF_BITS + BP_IDX_BITS - 1 downto BP_OFF_BITS)));
-            if btb_reg(v_bp_idx_fe).valid = '1' and btb_reg(v_bp_idx_fe).tag = pc_fetch_reg and
-               btb_reg(v_bp_idx_fe).ctr(1) = '1' then
+            if btb_valid_reg(v_bp_idx_fe) = '1' and btb_tag_ram(v_bp_idx_fe) = pc_fetch_reg and
+               btb_ctr_ram(v_bp_idx_fe)(1) = '1' then
               v_bp_hit_fe := true;
-              v_bp_tgt_fe := btb_reg(v_bp_idx_fe).target;
+              v_bp_tgt_fe := btb_tgt_ram(v_bp_idx_fe);
             end if;
           end if;
 
@@ -831,5 +844,19 @@ begin
       end if;
     end if;
   end process;
+
+  -- Reset-free single-write-port BTB arrays (infers distributed LUTRAM)
+  gen_btb_ram : if G_BP_EN generate
+    p_btb_ram : process (clk_i)
+    begin
+      if rising_edge(clk_i) then
+        if bp_we_s = '1' then
+          btb_tag_ram(bp_widx_s) <= bp_wtag_s;
+          btb_tgt_ram(bp_widx_s) <= bp_wtgt_s;
+          btb_ctr_ram(bp_widx_s) <= bp_wctr_s;
+        end if;
+      end if;
+    end process p_btb_ram;
+  end generate gen_btb_ram;
 
 end architecture rtl;

@@ -150,6 +150,13 @@ architecture rtl of mahoraga_core is
   signal smt_shf_gnt1  : std_logic := '0';
   signal smt_shf_stl0  : std_logic := '0';
   signal smt_shf_stl1  : std_logic := '0';
+  signal h1_a_we_s     : std_logic := '0';
+  signal h1_trig_we_s  : std_logic := '0';
+  signal h1_trig_op_s  : std_logic_vector(2 downto 0) := (others => '0');
+  signal h1_mul_req_s  : std_logic := '0';
+  signal h1_shf_req_s  : std_logic := '0';
+  signal shf_twe_eff   : std_logic := '0';
+  signal mul_twe_eff   : std_logic := '0';
   signal lsu_resv_clr  : std_logic := '0';
   signal mmu_stall     : std_logic := '0';
   signal mmu_ifault    : std_logic := '0';
@@ -922,6 +929,19 @@ begin
       );
   end generate gen_alu;
 
+  -- Live Hart 1 Split-Mode decode (active only when G_SMT_EN = true and smt_split_act = '1')
+  h1_a_we_s    <= '1' when (G_SMT_EN and smt_split_act = '1' and bus_active(6) = '1' and bus_dst_code(6) = 3) else '0';
+  h1_trig_we_s <= '1' when (G_SMT_EN and smt_split_act = '1' and bus_active(6) = '1' and
+                            ((bus_dst_code(6) >= 4 and bus_dst_code(6) <= 9) or bus_dst_code(6) = 13)) else '0';
+  h1_trig_op_s <= GCU_OP_SYS when (bus_dst_code(6) = 13) else
+                  std_logic_vector(to_unsigned(bus_dst_code(6) - 4, 3)) when (bus_dst_code(6) >= 4 and bus_dst_code(6) <= 9) else
+                  (others => '0');
+  h1_mul_req_s <= '1' when (G_SMT_EN and smt_split_act = '1' and bus_active(7) = '1' and bus_dst_code(7) = 6) else '0';
+  h1_shf_req_s <= '1' when (G_SMT_EN and smt_split_act = '1' and bus_active(7) = '1' and bus_dst_code(7) = 5) else '0';
+
+  shf_twe_eff  <= (smt_shf_gnt0 or smt_shf_gnt1) when G_SMT_EN else shf_trig_we;
+  mul_twe_eff  <= (smt_mul_gnt0 or smt_mul_gnt1) when G_SMT_EN else mul_trig_we;
+
   gen_shift : if N_SHIFT_PERM > 0 generate
     u_shift : entity work.fu_shift_perm
       port map (
@@ -932,7 +952,7 @@ begin
         a_data_i  => shf_a_data,
         c_we_i    => shf_c_we,
         c_data_i  => shf_c_data,
-        trig_we_i => shf_trig_we,
+        trig_we_i => shf_twe_eff,
         trig_op_i => shf_trig_op,
         trig_b_i  => shf_trig_b,
         lane_i    => lane_f,
@@ -951,7 +971,7 @@ begin
         stall_i   => stall_core,
         a_we_i    => mul_a_we,
         a_data_i  => mul_a_data,
-        trig_we_i => mul_trig_we,
+        trig_we_i => mul_twe_eff,
         trig_op_i => mul_trig_op,
         trig_b_i  => mul_trig_b,
         res_o     => mul_res
@@ -1102,13 +1122,13 @@ begin
       lsu1_busy_i     => lsu_stall(N_LSU - 1),
       h1_stall_i      => stall_core,
       h1_bundle_val_i => bundle_val and smt_split_act,
-      h1_repeat_i     => (others => '0'),
-      h1_halt_i       => '0',
-      h1_a_we_i       => '0',
-      h1_a_data_i     => (others => '0'),
-      h1_trig_we_i    => '0',
-      h1_trig_op_i    => (others => '0'),
-      h1_trig_b_i     => (others => '0'),
+      h1_repeat_i     => repeat_f,
+      h1_halt_i       => halt_f and smt_split_act,
+      h1_a_we_i       => h1_a_we_s,
+      h1_a_data_i     => bus_data(6),
+      h1_trig_we_i    => h1_trig_we_s,
+      h1_trig_op_i    => h1_trig_op_s,
+      h1_trig_b_i     => bus_data(6),
       h1_alu1_fwe_i   => alu_fwe(N_ALU_SWAR - 1),
       h1_alu1_fz_i    => alu_fz(N_ALU_SWAR - 1),
       h1_alu1_fc_i    => alu_fc(N_ALU_SWAR - 1),
@@ -1117,9 +1137,9 @@ begin
       h1_b1_we_i      => b1_we and smt_split_act,
       h1_b1_data_i    => b1_data,
       mul_req0_i      => mul_trig_we,
-      mul_req1_i      => '0',
+      mul_req1_i      => h1_mul_req_s,
       shf_req0_i      => shf_trig_we,
-      shf_req1_i      => '0',
+      shf_req1_i      => h1_shf_req_s,
       split_active_o  => smt_split_act,
       barrier_stall_o => smt_bar_stall,
       hart1_parked_o  => smt_h1_parked,
