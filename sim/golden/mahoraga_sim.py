@@ -235,6 +235,14 @@ class MahoragaGoldenSim:
         self.rev_dst = []
         for b in range(8):
             self.rev_dst.append({v: k for k, v in BUS_DST_MAP[b].items()})
+        if self.num_buses < 5:
+            self.rev_dst[0][30] = "GCU0.TRIG_JUMP"
+            self.rev_dst[0][31] = "GCU0.TRIG_CALL"
+            self.rev_dst[1][27] = "LSU0.WDATA"
+            self.rev_dst[1][28] = "GCU0.TRIG_TBL_BASE"
+            self.rev_dst[1][29] = "GCU0.TRIG_TBL_JUMP"
+            for i, op in enumerate(LSU_OPS):
+                self.rev_dst[3][15 + i] = f"LSU0.TRIG_{op}"
 
         # Profiling counters for --profile
         self.prof = {

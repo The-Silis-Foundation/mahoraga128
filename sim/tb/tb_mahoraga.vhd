@@ -169,6 +169,7 @@ begin
     u_imem_ext : entity work.mem_imem
       generic map (
         G_ADDR_W    => G_IMEM_ADDR_W,
+        G_BUNDLE_W  => G_BUNDLE_W,
         G_INIT_FILE => G_IMEM_FILE
       )
       port map (
@@ -240,7 +241,7 @@ begin
         end if;
         if dmem_req(0).en = '1' and dmem_req(0).we = '1' and
            dmem_req(0).addr = (dmem_req(0).addr'range => '0') and
-           ((not G_STALL_STRESS) or (imem_rdy = '1' and dmem_rdy(0) = '1' and dmem_rdy(1) = '1')) then
+           ((not G_STALL_STRESS) or (imem_rdy = '1' and dmem_rdy(0) = '1')) then
           for b in 0 to XLEN/8-1 loop
             if dmem_req(0).wstrb(b) = '1' then
               dmem0_shadow(b*8+7 downto b*8) <= dmem_req(0).wdata(b*8+7 downto b*8);

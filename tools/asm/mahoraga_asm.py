@@ -194,6 +194,20 @@ def _solve_bundle_64(
             lst = BUS_SRC_MAP[b]
             return lst.index(name) if name in lst else None
 
+        def _dst_code64(b: int, name: str) -> Optional[int]:
+            code = BUS_DST_MAP[b].get(name)
+            if code is not None:
+                return code
+            if b == 0:
+                return {"GCU0.TRIG_JUMP": 30, "GCU0.TRIG_CALL": 31}.get(name)
+            if b == 1:
+                return {"LSU0.WDATA": 27, "GCU0.TRIG_TBL_BASE": 28, "GCU0.TRIG_TBL_JUMP": 29}.get(name)
+            if b == 3 and name.startswith("LSU0.TRIG_"):
+                op = name[len("LSU0.TRIG_"):]
+                if op in LSU_OPS:
+                    return 15 + LSU_OPS.index(op)
+            return None
+
         def bt(pos: int) -> bool:
             if pos == len(order):
                 return True
@@ -203,7 +217,7 @@ def _solve_bundle_64(
                     continue
                 if fmt == 0 and b == 1 and _encode_g2(g) is None:
                     continue
-                d_code = BUS_DST_MAP[b].get(dst_name)
+                d_code = _dst_code64(b, dst_name)
                 if d_code is None:
                     continue
                 if is_rf:

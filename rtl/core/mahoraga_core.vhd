@@ -622,6 +622,14 @@ begin
           if NUM_BUSES < 7 and G_PRIV_EN then
             gcu_trig_we <= '1'; gcu_trig_op <= GCU_OP_SYS; gcu_trig_b <= bus_data(0);
           end if;
+        when 30 =>
+          if NUM_BUSES < 5 then
+            gcu_trig_we <= '1'; gcu_trig_op <= GCU_OP_JUMP; gcu_trig_b <= bus_data(0);
+          end if;
+        when 31 =>
+          if NUM_BUSES < 5 then
+            gcu_trig_we <= '1'; gcu_trig_op <= GCU_OP_CALL; gcu_trig_b <= bus_data(0);
+          end if;
         when others => null;
       end case;
     end if;
@@ -647,6 +655,18 @@ begin
           alu_trig_we(1) <= '1'; alu_trig_op(1) <= ALU_OP_CMP_GTU; alu_trig_b(1) <= bus_data(1);
         when 26 =>
           alu_trig_we(1) <= '1'; alu_trig_op(1) <= ALU_OP_CMP_GTS; alu_trig_b(1) <= bus_data(1);
+        when 27 =>
+          if NUM_BUSES < 5 then
+            lsu_wdata_we(0) <= '1'; lsu_wdata_d(0) <= bus_data(1);
+          end if;
+        when 28 =>
+          if NUM_BUSES < 5 then
+            gcu_trig_we <= '1'; gcu_trig_op <= GCU_OP_TBL_BASE; gcu_trig_b <= bus_data(1);
+          end if;
+        when 29 =>
+          if NUM_BUSES < 5 then
+            gcu_trig_we <= '1'; gcu_trig_op <= GCU_OP_TBL_JUMP; gcu_trig_b <= bus_data(1);
+          end if;
         when others => null;
       end case;
     end if;
@@ -682,6 +702,12 @@ begin
           mul_trig_op <= std_logic_vector(to_unsigned(bus_dst_code(3) - 4, 4));
           mul_trig_b  <= bus_data(3);
         when 14 => rfw_we(1) <= '1'; rfw_data(1) <= bus_data(3);
+        when 15 to 24 =>
+          if NUM_BUSES < 5 then
+            lsu_trig_we(0) <= '1';
+            lsu_trig_op(0) <= std_logic_vector(to_unsigned(bus_dst_code(3) - 15, 4));
+            lsu_trig_off(0) <= bus_data(3);
+          end if;
         when others => null;
       end case;
     end if;

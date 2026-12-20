@@ -16,7 +16,7 @@ WAVE_GHW  := $(BUILD_DIR)/tb_mahoraga.ghw
 
 TESTS     := test_smoke test_hardening
 
-.PHONY: all test test-generics test-stalls test-realtime test-verif test-priv test-mmu test-arch-cfg test-linux-soc test-linux-sv32 fast-sim compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
+.PHONY: all test test-generics test-stalls test-realtime test-verif test-priv test-mmu test-arch-cfg test-b64 test-linux-soc test-linux-sv32 fast-sim compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
 
 all: test
 
@@ -123,6 +123,32 @@ test-arch-cfg: lint
 	python3 sim/golden/mahoraga_sim.py $(BUILD_DIR)/test_arch_cfg_64.hex \
 		--bundle-w 64 --num-buses 4 -t $(BUILD_DIR)/test_arch_cfg_64_gld.txt --max-cycles 200
 	python3 tools/trace_diff.py $(BUILD_DIR)/test_arch_cfg_64_rtl.txt $(BUILD_DIR)/test_arch_cfg_64_gld.txt
+
+test-b64: test-arch-cfg
+	@echo "=== [1/3] 4-bus G_BUNDLE_W=64 full ISA + LSU0 store/load (zero-stall) ==="
+	python3 tools/asm/mahoraga_asm.py sw/tests/test_b64_full.s -o $(BUILD_DIR)/test_b64_full.hex --bundle-w 64
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_b64 tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/test_b64_full.hex \
+		-gG_TRACE_FILE=$(BUILD_DIR)/test_b64_full_rtl.txt \
+		-gG_MAX_CYCLES=300 -gG_BUNDLE_W=64
+	python3 sim/golden/mahoraga_sim.py $(BUILD_DIR)/test_b64_full.hex \
+		--bundle-w 64 --num-buses 4 -t $(BUILD_DIR)/test_b64_full_gld.txt --max-cycles 300
+	python3 tools/trace_diff.py $(BUILD_DIR)/test_b64_full_rtl.txt $(BUILD_DIR)/test_b64_full_gld.txt
+	@echo "=== [2/3] 4-bus G_BUNDLE_W=64 full ISA + LSU0 (G_STALL_STRESS=true) ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_b64 tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/test_b64_full.hex \
+		-gG_TRACE_FILE=$(BUILD_DIR)/test_b64_full_st.txt \
+		-gG_MAX_CYCLES=800 -gG_BUNDLE_W=64 -gG_STALL_STRESS=true -gG_STALL_SEED=44257
+	python3 -c "a=[l.split()[1:] for l in open('$(BUILD_DIR)/test_b64_full_rtl.txt') if 'VAL=1' in l]; b=[l.split()[1:] for l in open('$(BUILD_DIR)/test_b64_full_st.txt') if 'VAL=1' in l]; assert a==b, f'Stall mismatch: {len(a)} vs {len(b)}'; print(f'[test-b64] STALL-STRESS PASS ({len(a)} VAL=1 bundles matched)')"
+	@echo "=== [3/3] 4-bus G_BUNDLE_W=64 + Sv32 MMU lockstep ==="
+	python3 tools/asm/mahoraga_asm.py sw/tests/test_b64_mmu.s -o $(BUILD_DIR)/test_b64_mmu.hex --bundle-w 64
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_b64 tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/test_b64_mmu.hex \
+		-gG_TRACE_FILE=$(BUILD_DIR)/test_b64_mmu_rtl.txt \
+		-gG_MAX_CYCLES=300 -gG_BUNDLE_W=64 -gG_PRIV_EN=true -gG_MMU_EN=true -gG_TLB_ENTRIES=16
+	python3 sim/golden/mahoraga_sim.py $(BUILD_DIR)/test_b64_mmu.hex \
+		--bundle-w 64 --num-buses 4 --priv --mmu -t $(BUILD_DIR)/test_b64_mmu_gld.txt --max-cycles 300
+	python3 tools/trace_diff.py $(BUILD_DIR)/test_b64_mmu_rtl.txt $(BUILD_DIR)/test_b64_mmu_gld.txt
 
 test-mmu: lint
 	python3 tools/run_mmu_test.py

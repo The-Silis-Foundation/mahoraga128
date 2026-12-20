@@ -188,3 +188,15 @@ Enabled via generic `G_BUNDLE_W => 64` (requires `NUM_BUSES <= 4`; elaboration `
 - **`FMT = 10` (1-Bus Unguarded + `IMM32`):**
   - `BUS0 [39:32]` (`S3[39:37]`, `D5[36:32]`, `guard = ALWAYS`)
   - `IMM32 [31:0]` — sign-extended to `XLEN`
+
+### 4-Bus Remapped Destination Slots (`NUM_BUSES < 5`)
+
+When `NUM_BUSES < 5`, ports normally hosted on `BUS4..7` are mapped into unused `D5` slots on `BUS0..3` (zero effect on `NUM_BUSES >= 5` / 128-bit encoding):
+
+| Bus | Code | Destination |
+| :---: | :---: | :--- |
+| `BUS0` | `27..29` | `GCU0.TRIG_CSR_RD`, `GCU0.TRIG_CSR_WR`, `GCU0.TRIG_SYS` (`NUM_BUSES < 7`) |
+| `BUS0` | `30..31` | `GCU0.TRIG_JUMP`, `GCU0.TRIG_CALL` |
+| `BUS1` | `27` | `LSU0.WDATA` |
+| `BUS1` | `28..29` | `GCU0.TRIG_TBL_BASE`, `GCU0.TRIG_TBL_JUMP` |
+| `BUS3` | `15..24` | `LSU0.TRIG_LD_B`, `LD_BU`, `LD_H`, `LD_HU`, `LD_W`, `ST_B`, `ST_H`, `ST_W`, `LD_D`, `ST_D` |
