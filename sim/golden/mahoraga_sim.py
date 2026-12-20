@@ -157,8 +157,10 @@ class MahoragaGoldenSim:
         self.sscratch = 0
         self.satp = 0
         self.sfence_reg = 0
-        # Sv32 TLB & PTW FSM (active only when mmu_en=True)
+        # Sv32 2-tier TLB & PTW FSM (active only when mmu_en=True)
         self.tlb: List[dict] = [{"valid": 0} for _ in range(self.tlb_entries)]
+        self.last_itlb: dict = {"valid": 0}
+        self.last_dtlb: dict = {"valid": 0}
         self.tlb_repl = 0
         self.ptw_state = "IDLE"
         self.ptw_va = 0
@@ -354,28 +356,30 @@ class MahoragaGoldenSim:
             return (w == 1) and (d == 1)
         return (r == 1) or (mxr_b == 1 and x == 1)
 
-    def _sv32_lookup(self, va: int, is_fetch: int, is_store: int):
+    def _sv32_entry_match(self, e: dict, va: int) -> bool:
+        if not e.get("valid", 0):
+            return False
         asid = (self.satp >> 22) & 0x1FF
-        for e in self.tlb:
-            if not e["valid"]:
-                continue
-            if not (e["glob"] or e["asid"] == asid):
-                continue
-            if e["is_mega"]:
-                match = (e["vpn"] >> 10) == ((va >> 22) & 0x3FF)
-            else:
-                match = e["vpn"] == ((va >> 12) & 0xFFFFF)
-            if match:
-                if e["is_mega"]:
-                    pa = ((e["ppn"] & 0xFFC00) << 12) | (va & 0x3FFFFF)
-                else:
-                    pa = ((e["ppn"] & 0xFFFFF) << 12) | (va & 0xFFF)
-                return True, self._sv32_check_perm(e["perm"], is_fetch, is_store), u32(pa)
-        return False, False, u32(va)
+        if not (e["glob"] or e["asid"] == asid):
+            return False
+        if e["is_mega"]:
+            return (e["vpn"] >> 10) == ((va >> 22) & 0x3FF)
+        return e["vpn"] == ((va >> 12) & 0xFFFFF)
 
-    def _sv32_fill(self, va: int, pte: int, is_mega: bool) -> None:
+    def _sv32_entry_pa(self, e: dict, va: int) -> int:
+        if e["is_mega"]:
+            return u32(((e["ppn"] & 0xFFC00) << 12) | (va & 0x3FFFFF))
+        return u32(((e["ppn"] & 0xFFFFF) << 12) | (va & 0xFFF))
+
+    def _sv32_lookup(self, va: int, is_fetch: int, is_store: int):
+        for e in self.tlb:
+            if self._sv32_entry_match(e, va):
+                return e
+        return None
+
+    def _sv32_fill(self, va: int, pte: int, is_mega: bool, is_fetch: int) -> None:
         asid = (self.satp >> 22) & 0x1FF
-        self.tlb[self.tlb_repl] = {
+        entry = {
             "valid": 1,
             "is_mega": 1 if is_mega else 0,
             "glob": (pte >> 5) & 1,
@@ -384,6 +388,11 @@ class MahoragaGoldenSim:
             "ppn": (pte >> 10) & 0x3FFFFF,
             "perm": pte & 0xFF,
         }
+        self.tlb[self.tlb_repl] = entry
+        if is_fetch:
+            self.last_itlb = entry
+        else:
+            self.last_dtlb = entry
         self.tlb_repl = (self.tlb_repl + 1) % self.tlb_entries
 
     def step(self, cycle: int) -> str:
@@ -531,31 +540,29 @@ class MahoragaGoldenSim:
         ifetch_pa = ifetch_va
         xlate = self.mmu_en and ((self.satp >> 31) & 1) == 1 and self.priv_mode != 3
         if self.mmu_en:
+            d_hit = xlate and self._sv32_entry_match(self.last_dtlb, req0_virt[3])
+            d_ok = d_hit and self._sv32_check_perm(self.last_dtlb["perm"], 0, req0_virt[1])
+            i_hit = xlate and self._sv32_entry_match(self.last_itlb, ifetch_va)
+            i_ok = i_hit and self._sv32_check_perm(self.last_itlb["perm"], 1, 0)
             if self.ptw_state == "IDLE" and xlate:
-                d_hit, d_ok, d_pa = self._sv32_lookup(req0_virt[3], 0, req0_virt[1]) if req0_virt[0] else (True, True, req0_virt[3])
                 if req0_virt[0]:
-                    if d_hit:
-                        if d_ok:
-                            req0_phys = (req0_virt[0], req0_virt[1], req0_virt[2], d_pa, req0_virt[4])
-                        else:
-                            req0_phys = (0, 0, req0_virt[2], req0_virt[3], req0_virt[4])
-                            mmu_dfault, mmu_dfwe, mmu_dfaddr = 1, req0_virt[1], req0_virt[3]
+                    if d_hit and d_ok:
+                        req0_phys = (req0_virt[0], req0_virt[1], req0_virt[2], self._sv32_entry_pa(self.last_dtlb, req0_virt[3]), req0_virt[4])
                     else:
                         mmu_stall = 1
                         req0_phys = (0, 0, req0_virt[2], req0_virt[3], req0_virt[4])
                         ifetch_en = 0
-                if ifetch_en and not (req0_virt[0] and not d_hit):
-                    i_hit, i_ok, i_pa = self._sv32_lookup(ifetch_va, 1, 0)
-                    if i_hit:
-                        if i_ok:
-                            ifetch_pa = i_pa
-                        else:
-                            ifetch_en = 0
-                            mmu_ifault, mmu_ifaddr = 1, ifetch_va
+                if ifetch_en and not (req0_virt[0] and not (d_hit and d_ok)):
+                    if i_hit and i_ok:
+                        ifetch_pa = self._sv32_entry_pa(self.last_itlb, ifetch_va)
                     else:
                         mmu_stall = 1
                         req0_phys = (0, 0, req0_virt[2], req0_virt[3], req0_virt[4])
                         ifetch_en = 0
+            elif self.ptw_state == "LOOKUP":
+                mmu_stall = 1
+                ifetch_en = 0
+                req0_phys = (0, 0, 0, req0_virt[3], req0_virt[4])
             elif self.ptw_state in ("L1_REQ", "L0_REQ"):
                 mmu_stall = 1
                 ifetch_en = 0
@@ -566,7 +573,7 @@ class MahoragaGoldenSim:
                 req0_phys = (0, 0, 0, req0_virt[3], req0_virt[4])
             elif self.ptw_state == "FAULT":
                 ifetch_en = 0
-                req0_phys = (0, 0, 0, 0, 0)
+                req0_phys = (0, 0, req0_virt[2], req0_virt[3], req0_virt[4])
                 if self.ptw_fetch:
                     mmu_ifault, mmu_ifaddr = 1, self.ptw_va
                 else:
@@ -584,18 +591,31 @@ class MahoragaGoldenSim:
             self.prof["cycles"] += 1
             if self.sfence_reg:
                 self.tlb = [{"valid": 0} for _ in range(self.tlb_entries)]
+                self.last_itlb = {"valid": 0}
+                self.last_dtlb = {"valid": 0}
                 self.tlb_repl = 0
                 self.ptw_state = "IDLE"
                 self.sfence_reg = 0
             elif self.ptw_state == "IDLE":
-                d_hit = self._sv32_lookup(req0_virt[3], 0, req0_virt[1])[0] if req0_virt[0] else True
-                if req0_virt[0] and not d_hit:
+                if req0_virt[0] and not d_ok:
                     self.ptw_va, self.ptw_fetch, self.ptw_store = req0_virt[3], 0, req0_virt[1]
-                    self.ptw_addr = u32(((self.satp & 0x3FFFFF) << 12) + (((req0_virt[3] >> 22) & 0x3FF) << 2))
-                    self.ptw_state = "L1_REQ"
+                    self.ptw_state = "FAULT" if d_hit else "LOOKUP"
                 else:
                     self.ptw_va, self.ptw_fetch, self.ptw_store = ifetch_va, 1, 0
-                    self.ptw_addr = u32(((self.satp & 0x3FFFFF) << 12) + (((ifetch_va >> 22) & 0x3FF) << 2))
+                    self.ptw_state = "FAULT" if i_hit else "LOOKUP"
+            elif self.ptw_state == "LOOKUP":
+                hit_e = self._sv32_lookup(self.ptw_va, self.ptw_fetch, self.ptw_store)
+                if hit_e is not None:
+                    if self.ptw_fetch:
+                        self.last_itlb = hit_e
+                    else:
+                        self.last_dtlb = hit_e
+                    if self._sv32_check_perm(hit_e["perm"], self.ptw_fetch, self.ptw_store):
+                        self.ptw_state = "IDLE"
+                    else:
+                        self.ptw_state = "FAULT"
+                else:
+                    self.ptw_addr = u32(((self.satp & 0x3FFFFF) << 12) + (((self.ptw_va >> 22) & 0x3FF) << 2))
                     self.ptw_state = "L1_REQ"
             elif self.ptw_state == "L1_REQ":
                 self.ptw_rdata = self.dmem[(self.ptw_addr >> 2) % len(self.dmem)]
@@ -608,7 +628,7 @@ class MahoragaGoldenSim:
                     if ((pte >> 10) & 0x3FF) != 0:
                         self.ptw_state = "FAULT"
                     else:
-                        self._sv32_fill(self.ptw_va, pte, True)
+                        self._sv32_fill(self.ptw_va, pte, True, self.ptw_fetch)
                         self.ptw_state = "IDLE"
                 else:
                     self.ptw_addr = u32((((pte >> 10) & 0x3FFFFF) << 12) + (((self.ptw_va >> 12) & 0x3FF) << 2))
@@ -621,7 +641,7 @@ class MahoragaGoldenSim:
                 if (pte & 1) == 0 or (((pte >> 1) & 1) == 0 and ((pte >> 2) & 1) == 1) or (((pte >> 1) & 1) == 0 and ((pte >> 3) & 1) == 0):
                     self.ptw_state = "FAULT"
                 else:
-                    self._sv32_fill(self.ptw_va, pte, False)
+                    self._sv32_fill(self.ptw_va, pte, False, self.ptw_fetch)
                     self.ptw_state = "IDLE"
             return trace_line
 
@@ -1127,6 +1147,8 @@ class MahoragaGoldenSim:
         if self.mmu_en:
             if self.sfence_reg:
                 self.tlb = [{"valid": 0} for _ in range(self.tlb_entries)]
+                self.last_itlb = {"valid": 0}
+                self.last_dtlb = {"valid": 0}
                 self.tlb_repl = 0
                 self.ptw_state = "IDLE"
                 self.sfence_reg = 0
@@ -1294,6 +1316,7 @@ def main() -> int:
     ap.add_argument("-t", "--trace", type=Path, default=None, help="Output trace file")
     ap.add_argument("--max-cycles", type=int, default=2000, help="Max simulation cycles")
     ap.add_argument("--imem-depth", type=int, default=1024, help="IMEM depth in bundles")
+    ap.add_argument("--dmem-depth", type=int, default=4096, help="DMEM depth in 32-bit words")
     ap.add_argument("--profile", action="store_true", help="Print bus/FU utilization heatmap")
     ap.add_argument("--archfile", type=Path, default=None, help="Optional arch_resolved.json to verify FU/bus usage")
     ap.add_argument("--alu-lat", type=int, choices=[1, 2], default=None, help="Override ALU_SWAR latency (1 or 2 cycles)")
@@ -1303,6 +1326,7 @@ def main() -> int:
     ap.add_argument("--irq-pc", type=lambda s: int(s, 0), default=None, help="Inject 1-cycle irq_timer_i at bundle PC")
     ap.add_argument("--linux-soc", action="store_true", help="Enable Linux SoC MMIO (UART 8250, CLINT, syscon, ext RAM)")
     ap.add_argument("--ext-ram", type=Path, default=None, help="Hex file preloaded at 0x8000_0000 for --linux-soc")
+    ap.add_argument("--boot-pc", type=lambda s: int(s, 0), default=None, help="Optional guest boot PC written to dmem[2]")
     ap.add_argument("--uart-out", type=Path, default=None, help="Write UART 8250 TX bytes to file")
     args = ap.parse_args()
 
@@ -1325,6 +1349,7 @@ def main() -> int:
     sim = MahoragaGoldenSim(
         words,
         imem_depth=max(args.imem_depth, len(words) + 16),
+        dmem_depth=args.dmem_depth,
         alu_latency=alu_lat,
         priv_en=priv_en,
         mmu_en=mmu_en,
@@ -1339,6 +1364,8 @@ def main() -> int:
         for idx, dw in enumerate(dwords):
             if idx < len(sim.dmem):
                 sim.dmem[idx] = dw & 0xFFFFFFFF
+    if args.boot_pc is not None:
+        sim.dmem[2] = args.boot_pc & 0xFFFFFFFF
     traces = []
     for cyc in range(args.max_cycles):
         if sim.halted:

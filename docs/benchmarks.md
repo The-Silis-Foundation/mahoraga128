@@ -342,3 +342,39 @@ Built directly from the vendor-independent wrapper `rtl/soc/mahoraga_nexys_a7.vh
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :---: |
 | **`test_mmu_sv32`** | `8B`, `Lat=2`, `PRIV=true`, `MMU=true`, `TLB=16` | **8,847** (`8,759` / `88`) | 2,834 | 6 | **`+0.351 ns`** | `SUM=B0070005 CYC=000000C6` | **PASS (`198 / 198` cyc, 1:1)** |
 | **`adapt_rv32ima_cached`** | `8B`, `Lat=1`, `PRIV=false`, `MMU=false` | **7,974** (`7,886` / `88`) | 1,535 | 7 | **`+0.210 ns`** | `SUM=FB03B709 CYC=00007432` | **PASS (`29,746 / 29,746` cyc, `16.21 HCPI`, 1:1)** |
+
+---
+
+## 13. `Mahoraga v0.6` 2-Tier Sv32 MMU Timing, Full Sv32 Linux Boot & Linux-Class Comparison
+
+### 13.1 2-Tier L0/L1 `mmu_sv32.vhd` OOC Timing Recovery (Vivado 2024.1, `xc7a100tcsg324-1`)
+
+Splitting `rtl/core/mmu_sv32.vhd` into 1-entry registered L0 micro-TLBs (`last_itlb_reg` / `last_dtlb_reg`), an isolated 1-cycle L1 CAM state (`PTW_LOOKUP`), and strictly registered permission faults (`PTW_FAULT`) eliminated the 16-entry `tlb_reg` CAM → `fu_gcu` critical path (`14.750 ns`, 17 levels):
+
+| Configuration | Prior `mmu_sv32` (LUT / FF / $f_{\text{max}}$) | New 2-Tier `mmu_sv32` (LUT / FF / DSP / BRAM / Power) | New $f_{\text{max}}$ (WNS) | New Critical Path |
+| :--- | :---: | :---: | :---: | :--- |
+| **`tierB_linux_lat2`** (`4B/1ALU/1LSU/1MUL`, `Lat=2`, `PRIV+MMU`, `TLB=16`) | `6,423` / `2,500` / `65.61 MHz` | **`6,561`** / `2,571` / `4` / `0` / `0.093 W` (`u_mmu`: `829` / `1,022`) | **`78.42 MHz`** (`+0.444 ns` @ `75.78 MHz`, **`+19.5%`**) | `pc_fetch_reg[29]/C → last_itlb_reg → mmu_stall_o → scause_reg[12]/CE` (`12.463 ns`, 14 lvls) |
+| **`tierC_linux_lat2`** (`8B/2ALU/2LSU/1MUL`, `Lat=2`, `PRIV+MMU`, `TLB=16`) | *N/A (`tierC_linux` `Lat=1`: `44.95 MHz`)* | **`9,648`** / `3,240` / `4` / `0` / `0.097 W` (`u_mmu`: `911` / `1,112`) | **`75.80 MHz`** (`+0.003 ns` @ `75.78 MHz`) | `gen_lsu0.u_lsu0/base_reg[4]/C → LSU0 adder → last_dtlb_reg → mmu_stall_o → stval_reg[5]/CE` (`12.904 ns`, 21 lvls) |
+
+*Note: Verified 1:1 in GHDL lockstep by `make test-priv` (4/4 PASS) and `make test-mmu` (4/4 PASS, 210 cycles identical, including `G_STALL_STRESS=true`). Reclaiming `95–105 MHz` requires registering `LSU0`'s effective address or adding a registered L0 lookup stage in `v0.7` to break `base_reg`/`pc_fetch_reg → mmu_stall_o → scause/stval/CE`.*
+
+### 13.2 Full Linux Boots (`mahoraga_fast_sim`, `--linux-soc`, 64 MiB External RAM)
+
+| Guest Kernel | Emulator (`IMEM` / `DMEM`) | Contract Gate (3-Way Lockstep) | Boot Result | Host Cycles | Guest Insns | Avg HCPI | UART Bytes | Host Sim Runtime |
+| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **Linux 6.5.12 (`rv32nommu`)** | `sw/linux/rv32ima_linux_emu.s` (`949` bundles, 256-slot cache, `16 KiB` BRAM) | `make test-linux-soc`: `16,008` cyc (`MAHORAGA_LINUX_OK`) | BusyBox `~ #` (`--mtime-div 64`, 0 oopses) | `3.50B` | `60,406,388` | **`57.94`** | `3,392` | `104.59 s` @ `33.47 Mcyc/s` |
+| **Linux 5.0.0 (`CONFIG_MMU=y`, Sv32)** | `sw/linux/rv32ima_sv32_emu.s` (`1,764` bundles, 64+64 TLB, 2,048-slot cache, `64 KiB` BRAM, built-in SBI) | `make test-linux-sv32`: `59,587` cyc (`MAHORAGA_SV32_OK`) | BusyBox `/ #` (`--mtime-div 512`, `devtmpfs`, `IPv6`, 0 oopses) | **`5,807,545,972`** | **`59,366,283`** | **`97.83`** | **`4,803`** | `182.94 s` @ `31.75 Mcyc/s` |
+
+*Exact Sv32 stop state at `"/ # "`: `priv=1`, `satp=0x80083B9E` (userspace process page table active), `sepc=0x001648D8` (U-mode BusyBox `/bin/sh` VA), `scause=0x00000008` (U-mode `ECALL` `write()`), `sie=0x00000222`.*
+
+### 13.3 Head-to-Head vs. 32-Bit Linux-Class RISC-V Cores (`xc7a100tcsg324-1`, Vivado 2024.1 OOC)
+
+| Core | Slice LUTs | Slice FFs | `DSP48E1` | BRAM (`36/18`) | Achieved $f_{\text{max}}$ | Linux Capability | Sv32 Boot Time / Guest MIPS Note |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- | :--- |
+| **`VexRiscv GenFull`** | **1,859** | 1,496 | 4 | 5.5 (`1/9`) | **115.64 MHz** | Native Sv32 + 4KB I$/D$ | Native RV32IM execution |
+| **`NaxRiscv OoO`** | 13,002 | 7,995 | 4 | 24 (`7/34`) | 99.77 MHz | Native Sv32 + I$/D$ + OoO | Native 2-wide OoO RV32IMA execution |
+| **`CV32A6`** | 18,878 | 9,461 | 4 | 40 (`40/0`) | 38.22 MHz | Native Sv32 + 16/32KB I$/D$ | Native RV32IMAC execution |
+| **`Mahoraga tierB_linux_lat2`** (`4B`, `Lat=2`) | 6,561 | 2,571 | 4 | 0* | **78.42 MHz** | HW Sv32 (`TLB=16`) + Priv | Core only; `rv32ima_sv32_emu.s` uses `8B` |
+| **`Mahoraga tierC_linux_lat2`** (`8B`, `Lat=2`) | 9,648 | 3,240 | 4 | 0* | **75.80 MHz** | HW Sv32 (`TLB=16`) + Priv | Core only (`Lat=1` `tierC` = `54.17 MHz`: `107.21 s` / `0.554 MIPS` for 5.81B-cyc Sv32 boot) |
+
+*\*Core-only OOC figure excludes SoC `IMEM`/`DMEM` BRAMs (`mahoraga_linux_soc` uses external `RAMB36` for emulator code + cache/TLB). Notice the architectural tradeoff: `Mahoraga` achieves **full `CONFIG_MMU=y` Sv32 Linux boot via software-defined emulation** with zero hardcoded RISC-V decode logic (`~0.55 MIPS` @ `54.17 MHz` `Lat=1`, `97.83 HCPI` in Sv32 mode vs. `16.21 HCPI` on cached `adapt_rv32ima_cached`), whereas native RISC-V silicon (`VexRiscv GenFull` @ `1,859` LUTs / `115.64 MHz`) remains an order of magnitude smaller and faster for general-purpose scalar Linux.*

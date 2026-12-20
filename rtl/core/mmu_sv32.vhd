@@ -3,6 +3,14 @@
 -- Mahoraga v0.6 - Parameterized Sv32 MMU & Fully-Associative TLB
 -- 100% Vendor-Independent VHDL-2008
 -- Active only when G_MMU_EN = true, satp.MODE = 1, and priv_mode /= M-mode.
+--
+-- Timing-hardened 2-tier TLB:
+--   - PTW_IDLE checks only 1-entry registered L0 micro-TLBs (last_itlb_reg /
+--     last_dtlb_reg) keeping the critical path out of fu_gcu/stall_core.
+--   - Permission faults are ALWAYS registered through PTW_FAULT (never
+--     driven combinationally from TLB state into fu_gcu trap squash).
+--   - L0 misses transition to PTW_LOOKUP (1-cycle isolated CAM scan over the
+--     G_TLB_ENTRIES-entry L1 TLB) before starting a hardware PTW walk.
 -- =============================================================================
 library ieee;
 use ieee.std_logic_1164.all;
@@ -64,15 +72,47 @@ architecture rtl of mmu_sv32 is
   );
 
   type tlb_arr_t is array (0 to G_TLB_ENTRIES - 1) of tlb_entry_t;
-  type ptw_state_t is (PTW_IDLE, PTW_L1_REQ, PTW_L1_WAIT, PTW_L0_REQ, PTW_L0_WAIT, PTW_FAULT);
+  type ptw_state_t is (
+    PTW_IDLE, PTW_LOOKUP, PTW_L1_REQ, PTW_L1_WAIT, PTW_L0_REQ, PTW_L0_WAIT, PTW_FAULT
+  );
 
   signal tlb_reg       : tlb_arr_t := (others => TLB_ZERO);
+  signal last_itlb_reg : tlb_entry_t := TLB_ZERO;
+  signal last_dtlb_reg : tlb_entry_t := TLB_ZERO;
   signal repl_idx_reg  : natural range 0 to G_TLB_ENTRIES - 1 := 0;
   signal state_reg     : ptw_state_t := PTW_IDLE;
   signal walk_va_reg   : std_logic_vector(31 downto 0) := (others => '0');
   signal walk_fetch_r  : std_logic := '0';
   signal walk_store_r  : std_logic := '0';
   signal pte_addr_reg  : std_logic_vector(31 downto 0) := (others => '0');
+
+  function entry_match(
+    e    : tlb_entry_t;
+    asid : std_logic_vector(8 downto 0);
+    va   : std_logic_vector(31 downto 0)
+  ) return boolean is
+  begin
+    if e.valid = '1' and (e.glob = '1' or e.asid = asid) then
+      if e.is_mega = '1' then
+        return (e.vpn(19 downto 10) = va(31 downto 22));
+      else
+        return (e.vpn = va(31 downto 12));
+      end if;
+    end if;
+    return false;
+  end function;
+
+  function entry_pa(
+    e  : tlb_entry_t;
+    va : std_logic_vector(31 downto 0)
+  ) return std_logic_vector is
+  begin
+    if e.is_mega = '1' then
+      return e.ppn(19 downto 10) & va(21 downto 0);
+    else
+      return e.ppn(19 downto 0) & va(11 downto 0);
+    end if;
+  end function;
 
   function check_perm(
     perm     : std_logic_vector(7 downto 0);
@@ -110,20 +150,16 @@ architecture rtl of mmu_sv32 is
 
 begin
 
-  -- Combinational TLB lookup, bypass, and PTW request muxing
+  -- Combinational fast-path using ONLY 1-entry L0 micro-TLBs; faults strictly from PTW_FAULT
   p_comb : process (all)
-    variable v_xlate     : boolean;
-    variable v_asid      : std_logic_vector(8 downto 0);
-    variable v_root_ppn  : unsigned(21 downto 0);
-    variable v_va_i      : std_logic_vector(31 downto 0);
-    variable v_va_d      : std_logic_vector(31 downto 0);
-    variable v_ihit      : boolean;
-    variable v_dhit      : boolean;
-    variable v_iok       : boolean;
-    variable v_dok       : boolean;
-    variable v_ipa       : std_logic_vector(31 downto 0);
-    variable v_dpa       : std_logic_vector(31 downto 0);
-    variable v_match     : boolean;
+    variable v_xlate : boolean;
+    variable v_asid  : std_logic_vector(8 downto 0);
+    variable v_va_i  : std_logic_vector(31 downto 0);
+    variable v_va_d  : std_logic_vector(31 downto 0);
+    variable v_ihit  : boolean;
+    variable v_dhit  : boolean;
+    variable v_iok   : boolean;
+    variable v_dok   : boolean;
   begin
     phys_imem_req_o   <= core_imem_req_i;
     phys_dmem0_req_o  <= core_dmem0_req_i;
@@ -134,101 +170,56 @@ begin
     dmem_fault_we_o   <= '0';
     dmem_fault_addr_o <= (others => '0');
 
-    v_xlate    := (satp_i(31) = '1') and (priv_mode_i /= PRIV_M);
-    v_asid     := satp_i(30 downto 22);
-    v_root_ppn := unsigned(satp_i(21 downto 0));
-    v_va_i     := std_logic_vector(resize(unsigned(core_imem_req_i.addr), 32));
-    v_va_d     := std_logic_vector(resize(unsigned(core_dmem0_req_i.addr), 32));
+    v_xlate := (satp_i(31) = '1') and (priv_mode_i /= PRIV_M);
+    v_asid  := satp_i(30 downto 22);
+    v_va_i  := std_logic_vector(resize(unsigned(core_imem_req_i.addr), 32));
+    v_va_d  := std_logic_vector(resize(unsigned(core_dmem0_req_i.addr), 32));
 
-    v_ihit := false; v_iok := false; v_ipa := v_va_i;
-    v_dhit := false; v_dok := false; v_dpa := v_va_d;
-
-    if v_xlate then
-      for i in 0 to G_TLB_ENTRIES - 1 loop
-        if tlb_reg(i).valid = '1' and (tlb_reg(i).glob = '1' or tlb_reg(i).asid = v_asid) then
-          -- Data TLB match
-          if tlb_reg(i).is_mega = '1' then
-            v_match := (tlb_reg(i).vpn(19 downto 10) = v_va_d(31 downto 22));
-          else
-            v_match := (tlb_reg(i).vpn = v_va_d(31 downto 12));
-          end if;
-          if v_match and not v_dhit then
-            v_dhit := true;
-            if tlb_reg(i).is_mega = '1' then
-              v_dpa := tlb_reg(i).ppn(19 downto 10) & v_va_d(21 downto 0);
-            else
-              v_dpa := tlb_reg(i).ppn(19 downto 0) & v_va_d(11 downto 0);
-            end if;
-            v_dok := check_perm(tlb_reg(i).perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '0', core_dmem0_req_i.we);
-          end if;
-
-          -- Instruction TLB match
-          if tlb_reg(i).is_mega = '1' then
-            v_match := (tlb_reg(i).vpn(19 downto 10) = v_va_i(31 downto 22));
-          else
-            v_match := (tlb_reg(i).vpn = v_va_i(31 downto 12));
-          end if;
-          if v_match and not v_ihit then
-            v_ihit := true;
-            if tlb_reg(i).is_mega = '1' then
-              v_ipa := tlb_reg(i).ppn(19 downto 10) & v_va_i(21 downto 0);
-            else
-              v_ipa := tlb_reg(i).ppn(19 downto 0) & v_va_i(11 downto 0);
-            end if;
-            v_iok := check_perm(tlb_reg(i).perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '1', '0');
-          end if;
-        end if;
-      end loop;
-    end if;
+    v_dhit := v_xlate and entry_match(last_dtlb_reg, v_asid, v_va_d);
+    v_dok  := v_dhit and check_perm(last_dtlb_reg.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '0', core_dmem0_req_i.we);
+    v_ihit := v_xlate and entry_match(last_itlb_reg, v_asid, v_va_i);
+    v_iok  := v_ihit and check_perm(last_itlb_reg.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '1', '0');
 
     case state_reg is
       when PTW_IDLE =>
         if v_xlate then
-          -- Data translation
+          -- Data translation (1-entry L0 fast path; miss or perm fail stalls 1 cycle)
           if core_dmem0_req_i.en = '1' then
-            if v_dhit then
-              if v_dok then
-                phys_dmem0_req_o.addr <= std_logic_vector(resize(unsigned(v_dpa), XLEN));
-              else
-                phys_dmem0_req_o.en <= '0';
-                phys_dmem0_req_o.we <= '0';
-                dmem_fault_o        <= '1';
-                dmem_fault_we_o     <= core_dmem0_req_i.we;
-                dmem_fault_addr_o   <= core_dmem0_req_i.addr;
-              end if;
+            if v_dhit and v_dok then
+              phys_dmem0_req_o.addr <= std_logic_vector(resize(unsigned(entry_pa(last_dtlb_reg, v_va_d)), XLEN));
             else
-              mmu_stall_o           <= '1';
-              phys_dmem0_req_o.en   <= '0';
-              phys_dmem0_req_o.we   <= '0';
-              phys_imem_req_o.en    <= '0';
+              mmu_stall_o         <= '1';
+              phys_dmem0_req_o.en <= '0';
+              phys_dmem0_req_o.we <= '0';
+              phys_imem_req_o.en  <= '0';
             end if;
           end if;
-          -- Instruction translation (when DMEM did not miss)
-          if core_imem_req_i.en = '1' and not (core_dmem0_req_i.en = '1' and not v_dhit) then
-            if v_ihit then
-              if v_iok then
-                phys_imem_req_o.addr <= std_logic_vector(resize(unsigned(v_ipa), XLEN));
-              else
-                phys_imem_req_o.en <= '0';
-                imem_fault_o       <= '1';
-                imem_fault_addr_o  <= core_imem_req_i.addr;
-              end if;
+          -- Instruction translation (when DMEM did not stall)
+          if core_imem_req_i.en = '1' and not (core_dmem0_req_i.en = '1' and not (v_dhit and v_dok)) then
+            if v_ihit and v_iok then
+              phys_imem_req_o.addr <= std_logic_vector(resize(unsigned(entry_pa(last_itlb_reg, v_va_i)), XLEN));
             else
-              mmu_stall_o           <= '1';
-              phys_dmem0_req_o.en   <= '0';
-              phys_dmem0_req_o.we   <= '0';
-              phys_imem_req_o.en    <= '0';
+              mmu_stall_o         <= '1';
+              phys_dmem0_req_o.en <= '0';
+              phys_dmem0_req_o.we <= '0';
+              phys_imem_req_o.en  <= '0';
             end if;
           end if;
         end if;
 
+      when PTW_LOOKUP =>
+        mmu_stall_o         <= '1';
+        phys_imem_req_o.en  <= '0';
+        phys_dmem0_req_o.en <= '0';
+        phys_dmem0_req_o.we <= '0';
+
       when PTW_L1_REQ | PTW_L0_REQ =>
-        mmu_stall_o           <= '1';
-        phys_imem_req_o.en    <= '0';
-        phys_dmem0_req_o.en   <= '1';
-        phys_dmem0_req_o.we   <= '0';
+        mmu_stall_o            <= '1';
+        phys_imem_req_o.en     <= '0';
+        phys_dmem0_req_o.en    <= '1';
+        phys_dmem0_req_o.we    <= '0';
         phys_dmem0_req_o.wstrb <= (others => '0');
-        phys_dmem0_req_o.addr <= std_logic_vector(resize(unsigned(pte_addr_reg), XLEN));
+        phys_dmem0_req_o.addr  <= std_logic_vector(resize(unsigned(pte_addr_reg), XLEN));
 
       when PTW_L1_WAIT | PTW_L0_WAIT =>
         mmu_stall_o         <= '1';
@@ -237,6 +228,7 @@ begin
         phys_dmem0_req_o.we <= '0';
 
       when PTW_FAULT =>
+        -- Strictly registered fault signals (0 combinational CAM levels into fu_gcu)
         mmu_stall_o         <= '0';
         phys_imem_req_o.en  <= '0';
         phys_dmem0_req_o.en <= '0';
@@ -252,7 +244,7 @@ begin
     end case;
   end process p_comb;
 
-  -- Sequential PTW FSM & TLB fill/flush
+  -- Sequential PTW FSM, isolated 16-entry CAM scan (PTW_LOOKUP), and L0/L1 TLB fill
   p_seq : process (clk_i)
     variable v_xlate    : boolean;
     variable v_asid     : std_logic_vector(8 downto 0);
@@ -261,24 +253,31 @@ begin
     variable v_va_d     : std_logic_vector(31 downto 0);
     variable v_ihit     : boolean;
     variable v_dhit     : boolean;
-    variable v_match    : boolean;
+    variable v_iok      : boolean;
+    variable v_dok      : boolean;
+    variable v_hit      : boolean;
+    variable v_entry    : tlb_entry_t;
     variable v_pte      : std_logic_vector(31 downto 0);
     variable v_pte_ppn  : unsigned(21 downto 0);
     variable v_next_pa  : unsigned(33 downto 0);
   begin
     if rising_edge(clk_i) then
       if rst_i = '1' then
-        tlb_reg      <= (others => TLB_ZERO);
-        repl_idx_reg <= 0;
-        state_reg    <= PTW_IDLE;
-        walk_va_reg  <= (others => '0');
-        walk_fetch_r <= '0';
-        walk_store_r <= '0';
-        pte_addr_reg <= (others => '0');
+        tlb_reg       <= (others => TLB_ZERO);
+        last_itlb_reg <= TLB_ZERO;
+        last_dtlb_reg <= TLB_ZERO;
+        repl_idx_reg  <= 0;
+        state_reg     <= PTW_IDLE;
+        walk_va_reg   <= (others => '0');
+        walk_fetch_r  <= '0';
+        walk_store_r  <= '0';
+        pte_addr_reg  <= (others => '0');
       elsif sfence_i = '1' then
-        tlb_reg      <= (others => TLB_ZERO);
-        repl_idx_reg <= 0;
-        state_reg    <= PTW_IDLE;
+        tlb_reg       <= (others => TLB_ZERO);
+        last_itlb_reg <= TLB_ZERO;
+        last_dtlb_reg <= TLB_ZERO;
+        repl_idx_reg  <= 0;
+        state_reg     <= PTW_IDLE;
       else
         v_xlate    := (satp_i(31) = '1') and (priv_mode_i /= PRIV_M);
         v_asid     := satp_i(30 downto 22);
@@ -289,40 +288,57 @@ begin
         case state_reg is
           when PTW_IDLE =>
             if v_xlate then
-              v_ihit := false;
-              v_dhit := false;
-              for i in 0 to G_TLB_ENTRIES - 1 loop
-                if tlb_reg(i).valid = '1' and (tlb_reg(i).glob = '1' or tlb_reg(i).asid = v_asid) then
-                  if tlb_reg(i).is_mega = '1' then
-                    v_match := (tlb_reg(i).vpn(19 downto 10) = v_va_d(31 downto 22));
-                  else
-                    v_match := (tlb_reg(i).vpn = v_va_d(31 downto 12));
-                  end if;
-                  if v_match then v_dhit := true; end if;
-                  if tlb_reg(i).is_mega = '1' then
-                    v_match := (tlb_reg(i).vpn(19 downto 10) = v_va_i(31 downto 22));
-                  else
-                    v_match := (tlb_reg(i).vpn = v_va_i(31 downto 12));
-                  end if;
-                  if v_match then v_ihit := true; end if;
-                end if;
-              end loop;
+              v_dhit := entry_match(last_dtlb_reg, v_asid, v_va_d);
+              v_dok  := v_dhit and check_perm(last_dtlb_reg.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '0', core_dmem0_req_i.we);
+              v_ihit := entry_match(last_itlb_reg, v_asid, v_va_i);
+              v_iok  := v_ihit and check_perm(last_itlb_reg.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '1', '0');
 
-              if core_dmem0_req_i.en = '1' and not v_dhit then
+              if core_dmem0_req_i.en = '1' and not v_dok then
                 walk_va_reg  <= v_va_d;
                 walk_fetch_r <= '0';
                 walk_store_r <= core_dmem0_req_i.we;
-                v_next_pa    := (v_root_ppn & to_unsigned(0, 12)) + resize(unsigned(v_va_d(31 downto 22)) & "00", 34);
-                pte_addr_reg <= std_logic_vector(v_next_pa(31 downto 0));
-                state_reg    <= PTW_L1_REQ;
-              elsif core_imem_req_i.en = '1' and not v_ihit then
+                if v_dhit then
+                  state_reg <= PTW_FAULT;
+                else
+                  state_reg <= PTW_LOOKUP;
+                end if;
+              elsif core_imem_req_i.en = '1' and not v_iok then
                 walk_va_reg  <= v_va_i;
                 walk_fetch_r <= '1';
                 walk_store_r <= '0';
-                v_next_pa    := (v_root_ppn & to_unsigned(0, 12)) + resize(unsigned(v_va_i(31 downto 22)) & "00", 34);
-                pte_addr_reg <= std_logic_vector(v_next_pa(31 downto 0));
-                state_reg    <= PTW_L1_REQ;
+                if v_ihit then
+                  state_reg <= PTW_FAULT;
+                else
+                  state_reg <= PTW_LOOKUP;
+                end if;
               end if;
+            end if;
+
+          when PTW_LOOKUP =>
+            v_hit   := false;
+            v_entry := TLB_ZERO;
+            for i in 0 to G_TLB_ENTRIES - 1 loop
+              if (not v_hit) and entry_match(tlb_reg(i), v_asid, walk_va_reg) then
+                v_hit   := true;
+                v_entry := tlb_reg(i);
+              end if;
+            end loop;
+
+            if v_hit then
+              if walk_fetch_r = '1' then
+                last_itlb_reg <= v_entry;
+              else
+                last_dtlb_reg <= v_entry;
+              end if;
+              if check_perm(v_entry.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, walk_fetch_r, walk_store_r) then
+                state_reg <= PTW_IDLE;
+              else
+                state_reg <= PTW_FAULT;
+              end if;
+            else
+              v_next_pa    := (v_root_ppn & to_unsigned(0, 12)) + resize(unsigned(walk_va_reg(31 downto 22)) & "00", 34);
+              pte_addr_reg <= std_logic_vector(v_next_pa(31 downto 0));
+              state_reg    <= PTW_L1_REQ;
             end if;
 
           when PTW_L1_REQ =>
@@ -339,13 +355,19 @@ begin
               if unsigned(v_pte(19 downto 10)) /= 0 then
                 state_reg <= PTW_FAULT;
               else
-                tlb_reg(repl_idx_reg).valid   <= '1';
-                tlb_reg(repl_idx_reg).is_mega <= '1';
-                tlb_reg(repl_idx_reg).glob    <= v_pte(5);
-                tlb_reg(repl_idx_reg).asid    <= v_asid;
-                tlb_reg(repl_idx_reg).vpn     <= walk_va_reg(31 downto 12);
-                tlb_reg(repl_idx_reg).ppn     <= v_pte(31 downto 10);
-                tlb_reg(repl_idx_reg).perm    <= v_pte(7 downto 0);
+                v_entry.valid   := '1';
+                v_entry.is_mega := '1';
+                v_entry.glob    := v_pte(5);
+                v_entry.asid    := v_asid;
+                v_entry.vpn     := walk_va_reg(31 downto 12);
+                v_entry.ppn     := v_pte(31 downto 10);
+                v_entry.perm    := v_pte(7 downto 0);
+                tlb_reg(repl_idx_reg) <= v_entry;
+                if walk_fetch_r = '1' then
+                  last_itlb_reg <= v_entry;
+                else
+                  last_dtlb_reg <= v_entry;
+                end if;
                 if repl_idx_reg = G_TLB_ENTRIES - 1 then
                   repl_idx_reg <= 0;
                 else
@@ -371,13 +393,19 @@ begin
             if v_pte(0) = '0' or (v_pte(1) = '0' and v_pte(2) = '1') or (v_pte(1) = '0' and v_pte(3) = '0') then
               state_reg <= PTW_FAULT;
             else
-              tlb_reg(repl_idx_reg).valid   <= '1';
-              tlb_reg(repl_idx_reg).is_mega <= '0';
-              tlb_reg(repl_idx_reg).glob    <= v_pte(5);
-              tlb_reg(repl_idx_reg).asid    <= v_asid;
-              tlb_reg(repl_idx_reg).vpn     <= walk_va_reg(31 downto 12);
-              tlb_reg(repl_idx_reg).ppn     <= v_pte(31 downto 10);
-              tlb_reg(repl_idx_reg).perm    <= v_pte(7 downto 0);
+              v_entry.valid   := '1';
+              v_entry.is_mega := '0';
+              v_entry.glob    := v_pte(5);
+              v_entry.asid    := v_asid;
+              v_entry.vpn     := walk_va_reg(31 downto 12);
+              v_entry.ppn     := v_pte(31 downto 10);
+              v_entry.perm    := v_pte(7 downto 0);
+              tlb_reg(repl_idx_reg) <= v_entry;
+              if walk_fetch_r = '1' then
+                last_itlb_reg <= v_entry;
+              else
+                last_dtlb_reg <= v_entry;
+              end if;
               if repl_idx_reg = G_TLB_ENTRIES - 1 then
                 repl_idx_reg <= 0;
               else

@@ -165,7 +165,9 @@ typedef struct {
 typedef struct {
     DecInst  *imem;
     uint32_t  imem_depth;
-    uint32_t  dmem[DEFAULT_DMEM_WORDS];
+    uint32_t *dmem;
+    uint32_t  dmem_words;
+    uint32_t  dmem_mask;
     uint32_t *ext_ram;
     int       linux_soc;
     int       alu_lat;
@@ -194,6 +196,10 @@ typedef struct {
     uint32_t syscon_code;
     FILE    *uart_fp;
     int      uart_stdout;
+    const char *stop_uart;
+    size_t   stop_uart_len;
+    size_t   stop_uart_pos;
+    int      stop_uart_hit;
     uint64_t uart_tx_count;
 } MahoragaSim;
 
@@ -547,6 +553,13 @@ static void step_sim(MahoragaSim *s, uint64_t cyc, FILE *trace_fp) {
                     s->uart_tx_count++;
                     if (s->uart_fp) { fputc(ch, s->uart_fp); fflush(s->uart_fp); }
                     if (s->uart_stdout) { fputc(ch, stdout); fflush(stdout); }
+                    if (s->stop_uart && !s->stop_uart_hit) {
+                        if ((char)ch == s->stop_uart[s->stop_uart_pos]) {
+                            if (++s->stop_uart_pos == s->stop_uart_len) s->stop_uart_hit = 1;
+                        } else {
+                            s->stop_uart_pos = ((char)ch == s->stop_uart[0]) ? 1u : 0u;
+                        }
+                    }
                 }
             } else {
                 if (off == 0u) s->uart_rdata = 0u;
@@ -587,8 +600,8 @@ static void step_sim(MahoragaSim *s, uint64_t cyc, FILE *trace_fp) {
     }
 
     // Internal TDP BRAM
-    uint32_t idx0 = (ad0 >> 2) & (DEFAULT_DMEM_WORDS - 1u);
-    uint32_t idx1 = (ad1 >> 2) & (DEFAULT_DMEM_WORDS - 1u);
+    uint32_t idx0 = (ad0 >> 2) & s->dmem_mask;
+    uint32_t idx1 = (ad1 >> 2) & s->dmem_mask;
     if (bram_en0) s->lsu[0].dmem_rdata = s->dmem[idx0];
     if (en1)      s->lsu[1].dmem_rdata = s->dmem[idx1];
     uint8_t wcoll_pulse = 0;
@@ -857,42 +870,60 @@ int main(int argc, char **argv) {
     }
     const char *imem_path = argv[1];
     const char *ext_path = NULL, *dtb_path = NULL, *uart_path = NULL, *trace_path = NULL;
-    uint32_t dtb_addr = 0x80400000u;
+    const char *s_stop_uart_arg = NULL;
+    uint32_t dtb_addr = 0x80400000u, ext_ram_addr = 0x80000000u, boot_pc = 0u;
+    uint32_t dmem_words = DEFAULT_DMEM_WORDS;
     uint64_t max_cycles = 1000000ULL;
     uint32_t mtime_div = 1u;
-    int alu_lat = 2, linux_soc = 0, uart_stdout = 0;
+    int alu_lat = 2, linux_soc = 0, uart_stdout = 0, has_boot_pc = 0;
 
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--alu-lat") && i + 1 < argc) alu_lat = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--max-cycles") && i + 1 < argc) max_cycles = strtoull(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--mtime-div") && i + 1 < argc) mtime_div = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--dmem-words") && i + 1 < argc) dmem_words = (uint32_t)strtoul(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--ext-ram-addr") && i + 1 < argc) ext_ram_addr = (uint32_t)strtoul(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--boot-pc") && i + 1 < argc) { boot_pc = (uint32_t)strtoul(argv[++i], NULL, 0); has_boot_pc = 1; }
         else if (!strcmp(argv[i], "--linux-soc")) linux_soc = 1;
         else if (!strcmp(argv[i], "--ext-ram") && i + 1 < argc) ext_path = argv[++i];
         else if (!strcmp(argv[i], "--ext-dtb") && i + 1 < argc) dtb_path = argv[++i];
         else if (!strcmp(argv[i], "--dtb-addr") && i + 1 < argc) dtb_addr = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--uart-out") && i + 1 < argc) uart_path = argv[++i];
         else if (!strcmp(argv[i], "--uart-stdout")) uart_stdout = 1;
+        else if (!strcmp(argv[i], "--stop-uart") && i + 1 < argc) s_stop_uart_arg = argv[++i];
         else if (!strcmp(argv[i], "--trace") && i + 1 < argc) trace_path = argv[++i];
     }
 
     MahoragaSim *s = (MahoragaSim *)calloc(1, sizeof(MahoragaSim));
+    if (dmem_words == 0 || (dmem_words & (dmem_words - 1u)) != 0) {
+        fprintf(stderr, "Error: --dmem-words must be a power of 2\n");
+        return 2;
+    }
+    s->dmem_words = dmem_words;
+    s->dmem_mask = dmem_words - 1u;
+    s->dmem = (uint32_t *)calloc(dmem_words, sizeof(uint32_t));
     s->alu_lat = alu_lat;
     s->linux_soc = linux_soc;
     s->tbl_stride = 4;
     s->clint_mtimecmp = ~0ULL;
     s->mtime_div = mtime_div ? mtime_div : 1u;
     s->uart_stdout = uart_stdout;
+    if (s_stop_uart_arg && s_stop_uart_arg[0]) {
+        s->stop_uart = s_stop_uart_arg;
+        s->stop_uart_len = strlen(s_stop_uart_arg);
+    }
 
     if (load_hex128(imem_path, &s->imem, &s->imem_depth) != 0) return 1;
     if (linux_soc || ext_path || dtb_path) {
         s->linux_soc = 1;
         s->ext_ram = (uint32_t *)calloc(EXT_RAM_WORDS, sizeof(uint32_t));
-        if (ext_path && load_ext_file(ext_path, s->ext_ram, 0u) != 0) return 1;
+        if (ext_path && load_ext_file(ext_path, s->ext_ram, ext_ram_addr & 0x7FFFFFFFu) != 0) return 1;
         if (dtb_path) {
             uint32_t off = dtb_addr & 0x7FFFFFFFu;
             if (load_ext_file(dtb_path, s->ext_ram, off) != 0) return 1;
             s->dmem[1] = dtb_addr;
         }
+        if (has_boot_pc) s->dmem[2] = boot_pc;
     }
     if (uart_path) s->uart_fp = fopen(uart_path, "wb");
     FILE *trace_fp = trace_path ? fopen(trace_path, "w") : NULL;
@@ -900,7 +931,7 @@ int main(int argc, char **argv) {
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     uint64_t cyc = 0;
-    for (cyc = 0; cyc < max_cycles && !s->halted; cyc++) {
+    for (cyc = 0; cyc < max_cycles && !s->halted && !s->stop_uart_hit; cyc++) {
         step_sim(s, cyc, trace_fp);
     }
     clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -913,13 +944,18 @@ int main(int argc, char **argv) {
     fprintf(stderr, "[fast_sim] Simulated %llu cycles in %.3f s (%.2f Mcyc/s) | halted=%u dmem[0]=0x%08X syscon=%u/0x%08X uart_tx=%llu\n",
             (unsigned long long)cyc, dt, mcycs, s->halted, s->dmem[0],
             s->syscon_halt, s->syscon_code, (unsigned long long)s->uart_tx_count);
-    if (linux_soc) {
-        fprintf(stderr, "[fast_sim] Guest: pc=0x%08X minstret=%u mcycle=%u mstatus=0x%08X mtvec=0x%08X mepc=0x%08X mcause=0x%08X mtval=0x%08X mie=0x%08X mip=0x%08X\n",
-                s->rf[32], s->rf[34], s->rf[54], s->rf[39], s->rf[40], s->rf[42], s->rf[43], s->rf[44], s->rf[45], s->rf[46]);
-        fprintf(stderr, "[fast_sim] Regs : ra=0x%08X sp=0x%08X a0=0x%08X a1=0x%08X a2=0x%08X a3=0x%08X t0=0x%08X s0=0x%08X raw_inst=0x%08X\n",
-                s->rf[1], s->rf[2], s->rf[10], s->rf[11], s->rf[12], s->rf[13], s->rf[5], s->rf[8], s->rf[33]);
+    if (s->linux_soc) {
+        uint64_t g_ins = ((uint64_t)s->dmem[0x24>>2] << 32) | s->rf[34];
+        fprintf(stderr, "[fast_sim] Guest: pc=0x%08X priv=%u satp=0x%08X minstret=%llu (HCPI=%.2f) mcycle=%u mstatus=0x%08X stvec=0x%08X sepc=0x%08X scause=0x%08X stval=0x%08X sie=0x%08X sip=0x%08X\n",
+                s->rf[32], s->rf[59], s->rf[56], (unsigned long long)g_ins,
+                g_ins ? ((double)cyc / (double)g_ins) : 0.0, s->rf[54], s->rf[39],
+                s->dmem[0x10>>2], s->dmem[0x18>>2], s->dmem[0x1C>>2], s->dmem[0x20>>2],
+                s->rf[45], s->rf[46]);
+        fprintf(stderr, "[fast_sim] Regs : ra=0x%08X sp=0x%08X a0=0x%08X a1=0x%08X a2=0x%08X a3=0x%08X a7=0x%08X t0=0x%08X s0=0x%08X raw_inst=0x%08X\n",
+                s->rf[1], s->rf[2], s->rf[10], s->rf[11], s->rf[12], s->rf[13], s->rf[17], s->rf[5], s->rf[8], s->rf[33]);
     }
     free(s->imem);
+    free(s->dmem);
     if (s->ext_ram) free(s->ext_ram);
     free(s);
     return 0;
