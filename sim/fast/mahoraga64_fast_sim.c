@@ -176,10 +176,16 @@ static uint64_t ram_off(const Sim64 *s, uint64_t addr, int *ok) {
 }
 
 // Sv39 3-level page-table walk (when satp.MODE == 8)
-static uint64_t sv39_translate(Sim64 *s, uint64_t va, int is_store, int *fault) {
+// access: 0=load, 1=store, 2=exec
+static uint64_t sv39_translate(Sim64 *s, uint64_t va, int access, int *fault) {
     *fault = 0;
-    if (!s->mmu_en || ((s->satp >> 60) & 0xFULL) != 8ULL || s->priv == 3u)
+    if (((s->satp >> 60) & 0xFULL) != 8ULL || s->priv == 3u)
         return va;
+    // Canonical Sv39 check: bits 63:39 must match bit 38
+    int64_t sign_chk = ((int64_t)va << 25) >> 25;
+    if ((uint64_t)sign_chk != va) { *fault = 1; return 0; }
+    uint64_t sum = (s->mstatus >> 18) & 1ULL;
+    uint64_t mxr = (s->mstatus >> 19) & 1ULL;
     uint64_t pt_pa = (s->satp & ((1ULL << 44) - 1ULL)) << 12;
     for (int level = 2; level >= 0; level--) {
         uint64_t vpn = (va >> (12 + 9 * level)) & 0x1FFULL;
@@ -191,9 +197,13 @@ static uint64_t sv39_translate(Sim64 *s, uint64_t va, int is_store, int *fault) 
         memcpy(&pte, s->ram + off, 8);
         if (!(pte & 1ULL)) { *fault = 1; return 0; } // V=0
         uint64_t rwx = (pte >> 1) & 7ULL;
+        uint64_t u   = (pte >> 4) & 1ULL;
         if (rwx != 0ULL) {
-            if (is_store && !(rwx & 2ULL)) { *fault = 1; return 0; }
-            if (!is_store && !(rwx & 1ULL)) { *fault = 1; return 0; }
+            if (s->priv == 0u && !u) { *fault = 1; return 0; }
+            if (s->priv == 1u && u && (access == 2 || !sum)) { *fault = 1; return 0; }
+            if (access == 2 && !(rwx & 4ULL)) { *fault = 1; return 0; }
+            if (access == 1 && !(rwx & 2ULL)) { *fault = 1; return 0; }
+            if (access == 0 && !((rwx & 1ULL) || (mxr && (rwx & 4ULL)))) { *fault = 1; return 0; }
             uint64_t ppn = (pte >> 10) & ((1ULL << 44) - 1ULL);
             uint64_t page_mask = (1ULL << (12 + 9 * level)) - 1ULL;
             return ((ppn << 12) & ~page_mask) | (va & page_mask);
@@ -204,10 +214,23 @@ static uint64_t sv39_translate(Sim64 *s, uint64_t va, int is_store, int *fault) 
     return 0;
 }
 
+static void raise_pf(Sim64 *s, uint64_t cause, uint64_t va) {
+    if (!s->stvec) return;
+    s->sepc = s->pc_exec;
+    s->scause = cause;
+    s->stval = va;
+    s->mstatus = (s->mstatus & ~(2ULL | 32ULL | 256ULL)) |
+                 ((s->mstatus & 2ULL) ? 32ULL : 0ULL) |
+                 (((uint64_t)(s->priv & 1u)) << 8);
+    s->priv = 1u;
+    s->redirect_pc = s->stvec;
+    s->redirect_pend = 1u;
+}
+
 static uint64_t mem_read(Sim64 *s, uint64_t va, unsigned width) {
     int fault = 0;
     uint64_t addr = sv39_translate(s, va, 0, &fault);
-    if (fault) { s->scause = 13; s->stval = va; return 0; }
+    if (fault) { raise_pf(s, 13ULL, va); return 0; }
 
     if ((addr & ~0xFFULL) == UART_BASE) {
         uint64_t off = addr & 0xFFULL;
@@ -244,7 +267,7 @@ static uint64_t mem_read(Sim64 *s, uint64_t va, unsigned width) {
 static void mem_write(Sim64 *s, uint64_t va, unsigned width, uint64_t val) {
     int fault = 0;
     uint64_t addr = sv39_translate(s, va, 1, &fault);
-    if (fault) { s->scause = 15; s->stval = va; return; }
+    if (fault) { raise_pf(s, 15ULL, va); return; }
 
     if ((addr & ~0xFFULL) == UART_BASE) {
         if ((addr & 0xFFULL) == 0u && s->uart_out) {
@@ -395,14 +418,17 @@ static uint64_t mul_exec(uint8_t op, uint64_t a, uint64_t b) {
     }
 }
 
-static uint64_t fetch_inst(const Sim64 *s, uint64_t pc) {
+static uint64_t fetch_inst(Sim64 *s, uint64_t pc, int *fault) {
+    *fault = 0;
     if (s->use_imem) {
         uint64_t idx = pc >> 3;
         if (idx < s->imem_words) return s->imem[idx];
         return 0ULL;
     }
+    uint64_t pa = sv39_translate(s, pc, 2, fault);
+    if (*fault) return 0ULL;
     int ok = 0;
-    uint64_t off = ram_off(s, pc, &ok);
+    uint64_t off = ram_off(s, pa, &ok);
     if (!ok || off + 8 > s->ram_size) return 0ULL;
     uint64_t inst = 0;
     memcpy(&inst, s->ram + off, 8);
@@ -468,9 +494,14 @@ static int step(Sim64 *s, FILE *trace) {
         inst = s->rep_inst;
         cur_pc = s->pc_exec;
     } else {
-        inst = fetch_inst(s, cur_pc);
+        int ifault = 0;
+        inst = fetch_inst(s, cur_pc, &ifault);
         s->pc_exec = cur_pc;
         s->pc_fetch = cur_pc + 8ULL;
+        if (ifault) {
+            raise_pf(s, 12ULL, cur_pc);
+            return 1;
+        }
     }
 
     // Decode compact 64-bit bundle header (matching gen_hdr_64 in mahoraga_core.vhd)
@@ -754,7 +785,7 @@ static int load_elf64(Sim64 *s, const char *path) {
         uint64_t p_vaddr; memcpy(&p_vaddr, ph + 16, 8);
         if (p_vaddr < min_vaddr) min_vaddr = p_vaddr;
     }
-    s->ram_base = (min_vaddr != ~0ULL && min_vaddr >= DRAM_BASE) ? DRAM_BASE : 0ULL;
+    s->ram_base = (min_vaddr != ~0ULL && min_vaddr >= DRAM_BASE && min_vaddr < 0xFFFFFFFF80000000ULL) ? DRAM_BASE : 0ULL;
     s->is_elf = 1;
 
     for (uint16_t i = 0; i < e_phnum; i++) {
@@ -763,14 +794,19 @@ static int load_elf64(Sim64 *s, const char *path) {
         if (fread(ph, 1, 56, f) != 56) break;
         uint32_t p_type; memcpy(&p_type, ph, 4);
         if (p_type != PT_LOAD) continue;
-        uint64_t p_offset, p_vaddr, p_filesz;
+        uint64_t p_offset, p_vaddr, p_paddr, p_filesz;
         memcpy(&p_offset, ph + 8, 8);
         memcpy(&p_vaddr,  ph + 16, 8);
+        memcpy(&p_paddr,  ph + 24, 8);
         memcpy(&p_filesz, ph + 32, 8);
+        uint64_t load_addr = (p_paddr && p_paddr < 0xFFFFFFFF80000000ULL)
+            ? p_paddr
+            : ((p_vaddr >= 0xFFFFFFFF80000000ULL) ? (p_vaddr - 0xFFFFFFFF80000000ULL) : p_vaddr);
         int ok = 0;
-        uint64_t dst = ram_off(s, p_vaddr, &ok);
+        uint64_t dst = ram_off(s, load_addr, &ok);
         if (!ok || dst + p_filesz > s->ram_size) {
-            fprintf(stderr, "Error: PT_LOAD segment at 0x%llx out of bounds\n", (unsigned long long)p_vaddr);
+            fprintf(stderr, "Error: PT_LOAD segment at 0x%llx (pa 0x%llx) out of bounds\n",
+                    (unsigned long long)p_vaddr, (unsigned long long)load_addr);
             fclose(f); return -1;
         }
         fseek(f, (long)p_offset, SEEK_SET);
@@ -779,7 +815,9 @@ static int load_elf64(Sim64 *s, const char *path) {
         }
     }
     fclose(f);
-    s->pc_fetch = e_entry;
+    s->pc_fetch = (e_entry >= 0xFFFFFFFF80000000ULL)
+        ? (e_entry - 0xFFFFFFFF80000000ULL)
+        : e_entry;
     return 0;
 }
 
