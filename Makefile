@@ -16,7 +16,7 @@ WAVE_GHW  := $(BUILD_DIR)/tb_mahoraga.ghw
 
 TESTS     := test_smoke test_hardening
 
-.PHONY: all test test-generics test-stalls test-realtime test-verif compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
+.PHONY: all test test-generics test-stalls test-realtime test-verif test-priv test-mmu test-linux-soc fast-sim compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
 
 all: test
 
@@ -143,6 +143,29 @@ test-realtime: lint
 
 test-verif: lint
 	python3 tools/verif/mahoraga_crv.py --seeds 20 --blocks 44
+
+fast-sim: | $(BUILD_DIR)
+	gcc -std=c11 -O3 -Wall -Wextra sim/fast/mahoraga_fast_sim.c -o $(BUILD_DIR)/mahoraga_fast_sim
+
+test-linux-soc: lint fast-sim
+	@echo "=== Linux SoC 3-way lockstep (GHDL vs Golden vs Fast Sim) ==="
+	python3 tools/asm/mahoraga_asm.py sw/linux/rv32ima_linux_emu.s -o $(BUILD_DIR)/rv32ima_linux_emu.hex
+	$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR) rtl/soc/clint.vhd rtl/soc/uart_8250.vhd rtl/soc/mahoraga_linux_soc.vhd sim/tb/tb_mahoraga_linux_soc.vhd
+	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga_linux_soc
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga_linux_soc \
+		-gG_IMEM_FILE=$(BUILD_DIR)/rv32ima_linux_emu.hex \
+		-gG_EXT_RAM_FILE=sw/linux/test_rv32ima_contract.hex \
+		-gG_UART_FILE=$(BUILD_DIR)/linux_soc_uart_rtl.txt \
+		-gG_TRACE_FILE=$(BUILD_DIR)/linux_soc_rtl.txt \
+		-gG_MAX_CYCLES=50000 \
+		-gG_ALU_LATENCY=1
+	python3 sim/golden/mahoraga_sim.py $(BUILD_DIR)/rv32ima_linux_emu.hex \
+		--alu-lat 1 --linux-soc --ext-ram sw/linux/test_rv32ima_contract.hex \
+		--uart-out $(BUILD_DIR)/linux_soc_uart_gld.txt -t $(BUILD_DIR)/linux_soc_gld.txt --max-cycles 50000
+	$(BUILD_DIR)/mahoraga_fast_sim $(BUILD_DIR)/rv32ima_linux_emu.hex \
+		--alu-lat 1 --linux-soc --ext-ram sw/linux/test_rv32ima_contract.hex \
+		--uart-out $(BUILD_DIR)/linux_soc_uart_fast.txt --trace $(BUILD_DIR)/linux_soc_fast.txt --max-cycles 50000
+	python3 -c "r=[l.split()[:3] for l in open('$(BUILD_DIR)/linux_soc_rtl.txt') if l.strip()]; g=[l.split()[:3] for l in open('$(BUILD_DIR)/linux_soc_gld.txt') if l.strip()]; f=[l.split()[:3] for l in open('$(BUILD_DIR)/linux_soc_fast.txt') if l.strip()]; assert r==g==f, f'Trace mismatch: RTL={len(r)} GLD={len(g)} FAST={len(f)}'; ur=open('$(BUILD_DIR)/linux_soc_uart_rtl.txt').read(); ug=open('$(BUILD_DIR)/linux_soc_uart_gld.txt').read(); uf=open('$(BUILD_DIR)/linux_soc_uart_fast.txt').read(); assert ur==ug==uf=='MAHORAGA_LINUX_OK\n', f'UART mismatch: {ur!r} {ug!r} {uf!r}'; print(f'[test-linux-soc] 3-WAY LOCKSTEP PASS ({len(r)} cycles, UART={ur.strip()!r})')"
 
 eval-sim:
 	python3 sw/benchmarks/baselines/run_arena_sim.py

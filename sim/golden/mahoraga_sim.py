@@ -110,6 +110,9 @@ class MahoragaGoldenSim:
         tlb_entries: int = 16,
         fault_pc: Optional[int] = None,
         irq_pc: Optional[int] = None,
+        linux_soc: bool = False,
+        ext_ram_words: Optional[List[int]] = None,
+        uart_out: Optional[bytearray] = None,
     ):
         self.imem = list(imem_words) + [0] * max(0, imem_depth - len(imem_words))
         self.dmem = [0] * dmem_depth  # 32-bit words
@@ -121,6 +124,20 @@ class MahoragaGoldenSim:
         self.fault_fired = False
         self.irq_pc = irq_pc
         self.irq_fired = False
+        self.linux_soc = bool(linux_soc)
+        self.ext_ram: List[int] = list(ext_ram_words) if ext_ram_words else [0] * 16384
+        self.uart_out = uart_out
+        self.clint_mtime = 0
+        self.clint_mtimecmp = 0xFFFFFFFFFFFFFFFF
+        self.uart_rdata = 0
+        self.clint_rdata = 0
+        self.ext_rdata = 0
+        self.sel_uart_q = 0
+        self.sel_clint_q = 0
+        self.sel_syscon_q = 0
+        self.sel_ext_q = 0
+        self.syscon_halt = 0
+        self.syscon_code = 0
         # Privilege / Trap CSRs (active only when priv_en=True)
         self.SSTATUS_MASK = 0x000C0122
         self.priv_mode = 3  # PRIV_M
@@ -709,18 +726,103 @@ class MahoragaGoldenSim:
             idx = (self.pc_fetch >> 4) % len(self.imem)
             self.imem_rdata = self.imem[idx]
 
-        # DMEM TDP sync read/write (snapshot pre-edge dmem_rdata for LSU concurrency)
-        dmem_rdata_pre = [self.lsu[p]["dmem_rdata"] for p in range(2)]
+        # DMEM / Linux SoC MMIO + external RAM sync read/write
+        if self.linux_soc:
+            if self.sel_uart_q:
+                rdata_pre0 = self.uart_rdata
+            elif self.sel_clint_q:
+                rdata_pre0 = self.clint_rdata
+            elif self.sel_syscon_q:
+                rdata_pre0 = 0
+            elif self.sel_ext_q:
+                rdata_pre0 = self.ext_rdata
+            else:
+                rdata_pre0 = self.lsu[0]["dmem_rdata"]
+            dmem_rdata_pre = [rdata_pre0, self.lsu[1]["dmem_rdata"]]
+        else:
+            dmem_rdata_pre = [self.lsu[p]["dmem_rdata"] for p in range(2)]
+
         idx0 = (req0[3] >> 2) % len(self.dmem)
         idx1 = (req1[3] >> 2) % len(self.dmem)
-        if req0[0]:
+        bram_en0 = req0[0]
+        if self.linux_soc:
+            pre_mt = self.clint_mtime
+            self.clint_mtime = (self.clint_mtime + 1) & 0xFFFFFFFFFFFFFFFF
+            sel_uart = sel_clint = sel_syscon = sel_ext = 0
+            if req0[0]:
+                ad0 = req0[3]
+                if (ad0 & 0xFFFFF000) == 0x10000000:
+                    sel_uart = 1
+                elif (ad0 & 0xFFFF0000) == 0x11000000:
+                    sel_clint = 1
+                elif (ad0 & 0xFFFFF000) == 0x11100000:
+                    sel_syscon = 1
+                elif ad0 & 0x80000000:
+                    sel_ext = 1
+                bram_en0 = 1 if not (sel_uart or sel_clint or sel_syscon or sel_ext) else 0
+                self.sel_uart_q, self.sel_clint_q, self.sel_syscon_q, self.sel_ext_q = (
+                    sel_uart, sel_clint, sel_syscon, sel_ext
+                )
+            if sel_uart:
+                off = req0[3] & 0x7
+                if req0[1]:
+                    if off == 0 and (req0[2] & 1):
+                        if self.uart_out is not None:
+                            self.uart_out.append(req0[4] & 0xFF)
+                else:
+                    if off == 0:
+                        self.uart_rdata = 0
+                    elif off == 5:
+                        self.uart_rdata = 0x00006060
+                    elif off == 4:
+                        self.uart_rdata = 0x00006000
+                    else:
+                        self.uart_rdata = 0
+            if sel_clint:
+                off = req0[3] & 0xFFFF
+                if req0[1]:
+                    if off == 0x4000:
+                        self.clint_mtimecmp = (self.clint_mtimecmp & 0xFFFFFFFF00000000) | (req0[4] & 0xFFFFFFFF)
+                    elif off == 0x4004:
+                        self.clint_mtimecmp = (self.clint_mtimecmp & 0xFFFFFFFF) | ((req0[4] & 0xFFFFFFFF) << 32)
+                    elif off == 0xBFF8:
+                        self.clint_mtime = (self.clint_mtime & 0xFFFFFFFF00000000) | (req0[4] & 0xFFFFFFFF)
+                    elif off == 0xBFFC:
+                        self.clint_mtime = (self.clint_mtime & 0xFFFFFFFF) | ((req0[4] & 0xFFFFFFFF) << 32)
+                else:
+                    if off == 0x4000:
+                        self.clint_rdata = self.clint_mtimecmp & 0xFFFFFFFF
+                    elif off == 0x4004:
+                        self.clint_rdata = (self.clint_mtimecmp >> 32) & 0xFFFFFFFF
+                    elif off == 0xBFF8:
+                        self.clint_rdata = pre_mt & 0xFFFFFFFF
+                    elif off == 0xBFFC:
+                        self.clint_rdata = (pre_mt >> 32) & 0xFFFFFFFF
+                    else:
+                        self.clint_rdata = 0
+            if sel_syscon and req0[1]:
+                self.syscon_code = req0[4] & 0xFFFFFFFF
+                if (self.syscon_code & 0xFFFF) in (0x5555, 0x7777):
+                    self.syscon_halt = 1
+                    self.halted = 1
+            if sel_ext:
+                eidx = ((req0[3] & 0x7FFFFFFF) >> 2) % len(self.ext_ram)
+                self.ext_rdata = self.ext_ram[eidx]
+                if req0[1]:
+                    w = self.ext_ram[eidx]
+                    for b in range(4):
+                        if (req0[2] >> b) & 1:
+                            w = (w & ~(0xFF << (b * 8))) | (req0[4] & (0xFF << (b * 8)))
+                    self.ext_ram[eidx] = u32(w)
+
+        if bram_en0:
             self.lsu[0]["dmem_rdata"] = self.dmem[idx0]
         if req1[0]:
             self.lsu[1]["dmem_rdata"] = self.dmem[idx1]
 
         wcoll_pulse = 0
         if req1[0] and req1[1]:
-            if req0[0] and req0[1] and idx0 == idx1:
+            if bram_en0 and req0[1] and idx0 == idx1:
                 wcoll_pulse = 1
             else:
                 w = self.dmem[idx1]
@@ -729,7 +831,7 @@ class MahoragaGoldenSim:
                         w = (w & ~(0xFF << (b * 8))) | (req1[4] & (0xFF << (b * 8)))
                 self.dmem[idx1] = u32(w)
 
-        if req0[0] and req0[1]:
+        if bram_en0 and req0[1]:
             w = self.dmem[idx0]
             for b in range(4):
                 if (req0[2] >> b) & 1:
@@ -1199,6 +1301,9 @@ def main() -> int:
     ap.add_argument("--mmu", action="store_true", help="Enable Sv32 MMU/TLB (implies --priv)")
     ap.add_argument("--fault-pc", type=lambda s: int(s, 0), default=None, help="Inject 1-cycle dmem_fault_i at bundle PC")
     ap.add_argument("--irq-pc", type=lambda s: int(s, 0), default=None, help="Inject 1-cycle irq_timer_i at bundle PC")
+    ap.add_argument("--linux-soc", action="store_true", help="Enable Linux SoC MMIO (UART 8250, CLINT, syscon, ext RAM)")
+    ap.add_argument("--ext-ram", type=Path, default=None, help="Hex file preloaded at 0x8000_0000 for --linux-soc")
+    ap.add_argument("--uart-out", type=Path, default=None, help="Write UART 8250 TX bytes to file")
     args = ap.parse_args()
 
     arch_cfg = None
@@ -1210,6 +1315,13 @@ def main() -> int:
     priv_en = args.priv or mmu_en or (bool(arch_cfg.get("priv_en", False)) if arch_cfg else False)
 
     words = [int(line.strip(), 16) for line in args.imem_hex.read_text().splitlines() if line.strip()]
+    ext_words = None
+    if args.ext_ram and args.ext_ram.exists():
+        ext_words = [0] * 16384
+        for idx, line in enumerate(ln.strip() for ln in args.ext_ram.read_text().splitlines() if ln.strip()):
+            if idx < len(ext_words):
+                ext_words[idx] = int(line, 16) & 0xFFFFFFFF
+    uart_buf = bytearray() if (args.linux_soc or args.uart_out) else None
     sim = MahoragaGoldenSim(
         words,
         imem_depth=max(args.imem_depth, len(words) + 16),
@@ -1218,6 +1330,9 @@ def main() -> int:
         mmu_en=mmu_en,
         fault_pc=args.fault_pc,
         irq_pc=args.irq_pc,
+        linux_soc=args.linux_soc,
+        ext_ram_words=ext_words,
+        uart_out=uart_buf,
     )
     if args.dmem and args.dmem.exists():
         dwords = [int(line.strip(), 16) for line in args.dmem.read_text().splitlines() if line.strip()]
@@ -1236,7 +1351,13 @@ def main() -> int:
         args.trace.parent.mkdir(parents=True, exist_ok=True)
         args.trace.write_text("\n".join(traces) + "\n")
     cyc_cnt = sim.prof["cycles"]
-    print(f"[mahoraga_sim] Simulated {cyc_cnt} cycles (halted={sim.halted}, dmem[0]=0x{sim.dmem[0]:08X})")
+    if args.uart_out is not None and uart_buf is not None:
+        args.uart_out.parent.mkdir(parents=True, exist_ok=True)
+        args.uart_out.write_bytes(bytes(uart_buf))
+    if sim.linux_soc:
+        print(f"[mahoraga_sim] Simulated {cyc_cnt} cycles (halted={sim.halted}, syscon={sim.syscon_halt}/0x{sim.syscon_code:08X}, uart_tx={len(uart_buf or b'')})")
+    else:
+        print(f"[mahoraga_sim] Simulated {cyc_cnt} cycles (halted={sim.halted}, dmem[0]=0x{sim.dmem[0]:08X})")
     if args.profile and cyc_cnt > 0:
         bus_denom = int(arch_cfg.get("bus_count", arch_cfg.get("NUM_BUSES", 8))) if arch_cfg else 8
         b_pct = [100.0 * x / cyc_cnt for x in sim.prof["bus"][:bus_denom]]
