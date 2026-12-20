@@ -36,6 +36,7 @@ DEFAULT_ARCH: Dict[str, Any] = {
     "rf_b_size": 32,
     "bool_rf_size": 2,
     "alu_latency": 2,
+    "bundle_w": 128,
     "priv_en": False,
     "mmu_en": False,
     "tlb_entries": 16,
@@ -63,6 +64,7 @@ def format_vhdl_generics(cfg: Dict[str, Any]) -> str:
         f"  G_FU_DIV_EN      => {div_b},",
         f"  G_RF_INDIRECT_EN => {ind_b},",
         f"  G_ALU_LATENCY    => {cfg.get('alu_latency', 2)},",
+        f"  G_BUNDLE_W       => {cfg.get('bundle_w', 128)},",
         f"  G_PRIV_EN        => {priv_b},",
         f"  G_MMU_EN         => {mmu_b},",
         f"  G_TLB_ENTRIES    => {cfg.get('tlb_entries', 16)}",
@@ -84,6 +86,7 @@ def main() -> int:
     ap.add_argument("--rf-ind", dest="rf_ind_en", action="store_true", default=None, help="Enable RF_IND indirect indexing")
     ap.add_argument("--no-rf-ind", dest="rf_ind_en", action="store_false", help="Disable RF_IND indirect indexing")
     ap.add_argument("--alu-lat", dest="alu_latency", type=int, choices=[1, 2], default=None, help="ALU_SWAR pipeline latency in cycles (1 or 2)")
+    ap.add_argument("--bundle-w", dest="bundle_w", type=int, choices=[64, 128], default=None, help="Instruction bundle width in bits (64 requires bus_count<=4)")
     ap.add_argument("--priv", dest="priv_en", action="store_true", default=None, help="Enable M/S/U privilege modes and precise traps (G_PRIV_EN=true)")
     ap.add_argument("--no-priv", dest="priv_en", action="store_false", help="Disable privilege/trap logic (G_PRIV_EN=false)")
     ap.add_argument("--mmu", dest="mmu_en", action="store_true", default=None, help="Enable Sv32 MMU/TLB (implies --priv)")
@@ -119,6 +122,11 @@ def main() -> int:
         cfg["rf_indirect_en"] = args.rf_ind_en
     if args.alu_latency is not None:
         cfg["alu_latency"] = args.alu_latency
+    if args.bundle_w is not None:
+        cfg["bundle_w"] = args.bundle_w
+    if cfg.get("bundle_w", 128) == 64 and cfg["bus_count"] > 4:
+        print(f"[mahoraga_cc] ERROR: --bundle-w 64 requires --buscount <= 4 (got {cfg['bus_count']}).", file=sys.stderr)
+        return 2
     if args.priv_en is not None:
         cfg["priv_en"] = args.priv_en
     if args.mmu_en is not None:
@@ -136,6 +144,7 @@ def main() -> int:
         return 2
 
     resolved = icm.generate_from_cfg(cfg, args.out_dir, str(args.archfile) if args.archfile else "cli-flags")
+    resolved["bundle_w"] = cfg.get("bundle_w", 128)
     arch_json = args.out_dir / "arch_resolved.json"
     adf_path = args.out_dir / "mahoraga.adf"
 

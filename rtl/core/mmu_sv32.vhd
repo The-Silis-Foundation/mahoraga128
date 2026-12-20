@@ -79,6 +79,12 @@ architecture rtl of mmu_sv32 is
   signal tlb_reg       : tlb_arr_t := (others => TLB_ZERO);
   signal last_itlb_reg : tlb_entry_t := TLB_ZERO;
   signal last_dtlb_reg : tlb_entry_t := TLB_ZERO;
+  -- Pre-decoded L0 permission bits + context tag (removes check_perm from PTW_IDLE -> mmu_stall_o)
+  signal l0_i_ctx_reg  : std_logic_vector(1 downto 0) := (others => '0');
+  signal l0_i_ex_ok_r  : std_logic := '0';
+  signal l0_d_ctx_reg  : std_logic_vector(3 downto 0) := (others => '0');
+  signal l0_d_rd_ok_r  : std_logic := '0';
+  signal l0_d_wr_ok_r  : std_logic := '0';
   signal repl_idx_reg  : natural range 0 to G_TLB_ENTRIES - 1 := 0;
   signal state_reg     : ptw_state_t := PTW_IDLE;
   signal walk_va_reg   : std_logic_vector(31 downto 0) := (others => '0');
@@ -175,10 +181,16 @@ begin
     v_va_i  := std_logic_vector(resize(unsigned(core_imem_req_i.addr), 32));
     v_va_d  := std_logic_vector(resize(unsigned(core_dmem0_req_i.addr), 32));
 
-    v_dhit := v_xlate and entry_match(last_dtlb_reg, v_asid, v_va_d);
-    v_dok  := v_dhit and check_perm(last_dtlb_reg.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '0', core_dmem0_req_i.we);
-    v_ihit := v_xlate and entry_match(last_itlb_reg, v_asid, v_va_i);
-    v_iok  := v_ihit and check_perm(last_itlb_reg.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '1', '0');
+    v_dhit := v_xlate and entry_match(last_dtlb_reg, v_asid, v_va_d) and
+              (l0_d_ctx_reg = (priv_mode_i & mstatus_sum_i & mstatus_mxr_i));
+    if core_dmem0_req_i.we = '1' then
+      v_dok := v_dhit and (l0_d_wr_ok_r = '1');
+    else
+      v_dok := v_dhit and (l0_d_rd_ok_r = '1');
+    end if;
+    v_ihit := v_xlate and entry_match(last_itlb_reg, v_asid, v_va_i) and
+              (l0_i_ctx_reg = priv_mode_i);
+    v_iok  := v_ihit and (l0_i_ex_ok_r = '1');
 
     case state_reg is
       when PTW_IDLE =>
@@ -266,6 +278,11 @@ begin
         tlb_reg       <= (others => TLB_ZERO);
         last_itlb_reg <= TLB_ZERO;
         last_dtlb_reg <= TLB_ZERO;
+        l0_i_ctx_reg  <= (others => '0');
+        l0_i_ex_ok_r  <= '0';
+        l0_d_ctx_reg  <= (others => '0');
+        l0_d_rd_ok_r  <= '0';
+        l0_d_wr_ok_r  <= '0';
         repl_idx_reg  <= 0;
         state_reg     <= PTW_IDLE;
         walk_va_reg   <= (others => '0');
@@ -276,6 +293,11 @@ begin
         tlb_reg       <= (others => TLB_ZERO);
         last_itlb_reg <= TLB_ZERO;
         last_dtlb_reg <= TLB_ZERO;
+        l0_i_ctx_reg  <= (others => '0');
+        l0_i_ex_ok_r  <= '0';
+        l0_d_ctx_reg  <= (others => '0');
+        l0_d_rd_ok_r  <= '0';
+        l0_d_wr_ok_r  <= '0';
         repl_idx_reg  <= 0;
         state_reg     <= PTW_IDLE;
       else
@@ -288,10 +310,16 @@ begin
         case state_reg is
           when PTW_IDLE =>
             if v_xlate then
-              v_dhit := entry_match(last_dtlb_reg, v_asid, v_va_d);
-              v_dok  := v_dhit and check_perm(last_dtlb_reg.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '0', core_dmem0_req_i.we);
-              v_ihit := entry_match(last_itlb_reg, v_asid, v_va_i);
-              v_iok  := v_ihit and check_perm(last_itlb_reg.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '1', '0');
+              v_dhit := entry_match(last_dtlb_reg, v_asid, v_va_d) and
+                        (l0_d_ctx_reg = (priv_mode_i & mstatus_sum_i & mstatus_mxr_i));
+              if core_dmem0_req_i.we = '1' then
+                v_dok := v_dhit and (l0_d_wr_ok_r = '1');
+              else
+                v_dok := v_dhit and (l0_d_rd_ok_r = '1');
+              end if;
+              v_ihit := entry_match(last_itlb_reg, v_asid, v_va_i) and
+                        (l0_i_ctx_reg = priv_mode_i);
+              v_iok  := v_ihit and (l0_i_ex_ok_r = '1');
 
               if core_dmem0_req_i.en = '1' and not v_dok then
                 walk_va_reg  <= v_va_d;
@@ -327,8 +355,25 @@ begin
             if v_hit then
               if walk_fetch_r = '1' then
                 last_itlb_reg <= v_entry;
+                l0_i_ctx_reg  <= priv_mode_i;
+                if check_perm(v_entry.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '1', '0') then
+                  l0_i_ex_ok_r <= '1';
+                else
+                  l0_i_ex_ok_r <= '0';
+                end if;
               else
                 last_dtlb_reg <= v_entry;
+                l0_d_ctx_reg  <= priv_mode_i & mstatus_sum_i & mstatus_mxr_i;
+                if check_perm(v_entry.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '0', '0') then
+                  l0_d_rd_ok_r <= '1';
+                else
+                  l0_d_rd_ok_r <= '0';
+                end if;
+                if check_perm(v_entry.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '0', '1') then
+                  l0_d_wr_ok_r <= '1';
+                else
+                  l0_d_wr_ok_r <= '0';
+                end if;
               end if;
               if check_perm(v_entry.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, walk_fetch_r, walk_store_r) then
                 state_reg <= PTW_IDLE;
@@ -365,8 +410,25 @@ begin
                 tlb_reg(repl_idx_reg) <= v_entry;
                 if walk_fetch_r = '1' then
                   last_itlb_reg <= v_entry;
+                  l0_i_ctx_reg  <= priv_mode_i;
+                  if check_perm(v_entry.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '1', '0') then
+                    l0_i_ex_ok_r <= '1';
+                  else
+                    l0_i_ex_ok_r <= '0';
+                  end if;
                 else
                   last_dtlb_reg <= v_entry;
+                  l0_d_ctx_reg  <= priv_mode_i & mstatus_sum_i & mstatus_mxr_i;
+                  if check_perm(v_entry.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '0', '0') then
+                    l0_d_rd_ok_r <= '1';
+                  else
+                    l0_d_rd_ok_r <= '0';
+                  end if;
+                  if check_perm(v_entry.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '0', '1') then
+                    l0_d_wr_ok_r <= '1';
+                  else
+                    l0_d_wr_ok_r <= '0';
+                  end if;
                 end if;
                 if repl_idx_reg = G_TLB_ENTRIES - 1 then
                   repl_idx_reg <= 0;
@@ -403,8 +465,25 @@ begin
               tlb_reg(repl_idx_reg) <= v_entry;
               if walk_fetch_r = '1' then
                 last_itlb_reg <= v_entry;
+                l0_i_ctx_reg  <= priv_mode_i;
+                if check_perm(v_entry.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '1', '0') then
+                  l0_i_ex_ok_r <= '1';
+                else
+                  l0_i_ex_ok_r <= '0';
+                end if;
               else
                 last_dtlb_reg <= v_entry;
+                l0_d_ctx_reg  <= priv_mode_i & mstatus_sum_i & mstatus_mxr_i;
+                if check_perm(v_entry.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '0', '0') then
+                  l0_d_rd_ok_r <= '1';
+                else
+                  l0_d_rd_ok_r <= '0';
+                end if;
+                if check_perm(v_entry.perm, priv_mode_i, mstatus_sum_i, mstatus_mxr_i, '0', '1') then
+                  l0_d_wr_ok_r <= '1';
+                else
+                  l0_d_wr_ok_r <= '0';
+                end if;
               end if;
               if repl_idx_reg = G_TLB_ENTRIES - 1 then
                 repl_idx_reg <= 0;

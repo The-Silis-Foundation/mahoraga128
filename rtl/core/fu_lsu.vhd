@@ -36,7 +36,7 @@ architecture rtl of fu_lsu is
 
   signal base_reg     : xlen_t := (others => '0');
   signal wdata_reg    : xlen_t := (others => '0');
-  signal off_reg      : xlen_t := (others => '0');
+  signal eff_addr_reg : xlen_t := (others => '0');
   signal opc_reg      : std_logic_vector(3 downto 0) := (others => '0');
   signal req_pend_reg : std_logic := '0';
   signal rsp_pend_reg : std_logic := '0';
@@ -44,11 +44,9 @@ architecture rtl of fu_lsu is
   signal rsp_boff_reg : std_logic_vector(BYTE_OFF_W-1 downto 0) := (others => '0');
   signal rdata_reg    : xlen_t := (others => '0');
 
-  signal eff_addr     : xlen_t;
   signal is_store     : boolean;
 begin
 
-  eff_addr <= std_logic_vector(unsigned(base_reg) + unsigned(off_reg));
   is_store <= (opc_reg = LSU_OP_ST_B) or (opc_reg = LSU_OP_ST_H) or
               (opc_reg = LSU_OP_ST_W) or (opc_reg = LSU_OP_ST_D);
 
@@ -57,15 +55,15 @@ begin
   err_o   <= rsp_pend_reg and dmem_rsp_i.err;
 
   -- Combinational memory request driven strictly from registered AGU/operand state
-  process (req_pend_reg, eff_addr, opc_reg, wdata_reg, is_store)
+  process (req_pend_reg, eff_addr_reg, opc_reg, wdata_reg, is_store)
     variable v_req  : dmem_req_t;
     variable v_boff : natural;
   begin
     v_req := DMEM_REQ_IDLE;
     if req_pend_reg = '1' then
       v_req.en   := '1';
-      v_req.addr := eff_addr;
-      v_boff     := to_integer(unsigned(eff_addr(BYTE_OFF_W-1 downto 0)));
+      v_req.addr := eff_addr_reg;
+      v_boff     := to_integer(unsigned(eff_addr_reg(BYTE_OFF_W-1 downto 0)));
       if is_store then
         v_req.we := '1';
         case opc_reg is
@@ -93,6 +91,7 @@ begin
   end process;
 
   process (clk_i)
+    variable v_base  : xlen_t;
     variable v_boff  : natural;
     variable v_byte  : std_logic_vector(7 downto 0);
     variable v_half  : std_logic_vector(15 downto 0);
@@ -103,7 +102,7 @@ begin
       if rst_i = '1' then
         base_reg     <= (others => '0');
         wdata_reg    <= (others => '0');
-        off_reg      <= (others => '0');
+        eff_addr_reg <= (others => '0');
         opc_reg      <= (others => '0');
         req_pend_reg <= '0';
         rsp_pend_reg <= '0';
@@ -114,12 +113,17 @@ begin
         -- Latch new bus inputs
         if addr_we_i = '1' then
           base_reg <= addr_i;
+          v_base   := addr_i;
+        else
+          v_base   := base_reg;
         end if;
         if wdata_we_i = '1' then
           wdata_reg <= wdata_i;
         end if;
         if trig_we_i = '1' then
-          off_reg      <= trig_off_i;
+          -- Pre-compute effective address on the trigger edge (removes 32-bit
+          -- CARRY4 adder from the critical path into mmu_sv32 / dmem_req_o.addr).
+          eff_addr_reg <= std_logic_vector(unsigned(v_base) + unsigned(trig_off_i));
           opc_reg      <= trig_op_i;
           req_pend_reg <= '1';
         elsif req_pend_reg = '1' and dmem_rsp_i.ready = '1' then
@@ -130,7 +134,7 @@ begin
         if req_pend_reg = '1' and dmem_rsp_i.ready = '1' and (not is_store) then
           rsp_pend_reg <= '1';
           rsp_opc_reg  <= opc_reg;
-          rsp_boff_reg <= eff_addr(BYTE_OFF_W-1 downto 0);
+          rsp_boff_reg <= eff_addr_reg(BYTE_OFF_W-1 downto 0);
         elsif rsp_pend_reg = '1' and dmem_rsp_i.ready = '1' then
           rsp_pend_reg <= '0';
         end if;

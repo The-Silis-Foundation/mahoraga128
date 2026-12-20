@@ -153,3 +153,38 @@ Fitting 8 move slots + 3-bit guards + 4R/1W 64-entry RF indices (with indirect f
 | `0x03` | `CSR_RF_SINK` | R/W | `[6]=EN` (reset `0`), `[5:0]=IDX` (reset `0`); drops writes & returns `0` on reads to `IDX` when `EN=1` |
 | `0x10` | `CSR_MFEAT0` | R | `[31:24]=XLEN`, `[23:16]=NUM_BUSES`, `[15:12]=N_ALU_SWAR`, `[11:8]=N_LSU`, `[7:4]=N_SHIFT_PERM`, `[3:0]=N_MUL_DIV` |
 | `0x11` | `CSR_MFEAT1` | R | `[0]=RF_INDIRECT_EN`, `[1]=FU_DIV_EN`, `[2]=SWAR_NIBBLE_EN`, `[15:8]=RF_NUM_REGS`, `[23:16]=N_GCU` |
+| `0x4A` | `MARCH_CFG0` | R (M/S; bare-metal) | Topology discovery: `XLEN`, `NUM_BUSES`, `G_BUNDLE_W`, `G_ALU_LATENCY`, `RF_DEPTH`, `HAS_RF_IND`, `HAS_BOOL_RF` (see [arch_discovery.md](arch_discovery.md)) |
+| `0x4B` | `MARCH_CFG1` | R (M/S; bare-metal) | Topology discovery: `N_ALU`, `N_LSU`, `N_MUL`, `HAS_DIV`, `N_SHIFT`, `SWAR_LANES`, `N_FPU`, `HAS_PEXT` |
+| `0x4C` | `MARCH_CFG2` | R (M/S; bare-metal) | Topology discovery: `MMU_MODE`, `TLB_ENTRIES`, `ICACHE_KB`, `DCACHE_KB`, `HAS_PRIV`, `HAS_ATOMICS`, `HAS_BP`, `HAS_SMT` |
+| `0x4D` | `MARCH_CFG3` | R (M/S; bare-metal) | Topology discovery: `ARCH_REV` (`0x0070`), `HART_ID` |
+
+---
+
+## Compact 64-Bit Bundle Format (`G_BUNDLE_W = 64`, `NUM_BUSES <= 4`)
+
+Enabled via generic `G_BUNDLE_W => 64` (requires `NUM_BUSES <= 4`; elaboration `assert` enforces this constraint). Halves instruction memory width and PC stride (`PC_INC = 8` bytes).
+
+### Header & Direct RF Index Group (`[63:40]`)
+
+| Bits | Width | Field | Description |
+| :---: | :---: | :--- | :--- |
+| `[63:62]` | 2 | `FMT` | `00` = 2-bus + `IMM19`, `01` = 4-bus compact, `10` = 1-bus unguarded + `IMM32`, `11` = reserved |
+| `[61:60]` | 2 | `LANE` | SWAR lane mode (`00`=1×, `01`=2×, `10`=4×, `11`=8×) |
+| `[59:56]` | 4 | `REPEAT` | Hardware loop count (`0..15`) |
+| `[55]` | 1 | `HALT` | Halt core after bundle commits |
+| `[54:50]` | 5 | `RFR0` | Direct read index (`r0..r31`) |
+| `[49:45]` | 5 | `RFR1` | Direct read index (`r0..r31`) |
+| `[44:40]` | 5 | `RFW0` | Direct write index (`r0..r31`) |
+
+### Payload Formats (`[39:0]`)
+
+- **`FMT = 00` (2-Bus + `IMM19`):**
+  - `BUS0 [39:29]` (`G3[39:37]`, `S3[36:34]`, `D5[33:29]`) — full 32 destinations incl. `GCU0.TRIG_CSR_RD/WR/SYS` (`27..29`)
+  - `BUS1 [28:19]` (`G2[28:27]`, `S3[26:24]`, `D5[23:19]`)
+  - `IMM19 [18:0]` — sign-extended to `XLEN`
+- **`FMT = 01` (4-Bus Compact, `IMM = 0`):**
+  - `BUS0 [39:30]`, `BUS1 [29:20]`, `BUS2 [19:10]`, `BUS3 [9:0]` — each `G2 + S3 + D5`
+  - 2-bit guard `G2`: `00`=`ALWAYS`, `01`=`B0`, `10`=`NB0`, `11`=`B1`
+- **`FMT = 10` (1-Bus Unguarded + `IMM32`):**
+  - `BUS0 [39:32]` (`S3[39:37]`, `D5[36:32]`, `guard = ALWAYS`)
+  - `IMM32 [31:0]` — sign-extended to `XLEN`

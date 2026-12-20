@@ -126,9 +126,14 @@ package mahoraga_pkg is
   constant CSR_MIE_ADDR      : natural := 16#45#;
   constant CSR_MIP_ADDR      : natural := 16#46#;
   constant CSR_MSCRATCH_ADDR : natural := 16#47#;
-  constant CSR_MEDELEG_ADDR  : natural := 16#48#;
-  constant CSR_MIDELEG_ADDR  : natural := 16#49#;
-  constant CSR_SSTATUS_ADDR  : natural := 16#50#;
+  constant CSR_MEDELEG_ADDR    : natural := 16#48#;
+  constant CSR_MIDELEG_ADDR    : natural := 16#49#;
+  -- Read-Only Hardware Topology Discovery CSRs (0x4A..0x4D, always readable)
+  constant CSR_MARCH_CFG0_ADDR : natural := 16#4A#;
+  constant CSR_MARCH_CFG1_ADDR : natural := 16#4B#;
+  constant CSR_MARCH_CFG2_ADDR : natural := 16#4C#;
+  constant CSR_MARCH_CFG3_ADDR : natural := 16#4D#;
+  constant CSR_SSTATUS_ADDR    : natural := 16#50#;
   constant CSR_STVEC_ADDR    : natural := 16#51#;
   constant CSR_SEPC_ADDR     : natural := 16#52#;
   constant CSR_SCAUSE_ADDR   : natural := 16#53#;
@@ -267,7 +272,7 @@ package mahoraga_pkg is
   );
 
   -- Table-driven per-bus source socket map (8 entries per bus)
-  type bus_src_map_t is array (0 to NUM_BUSES-1, 0 to 7) of src_socket_t;
+  type bus_src_map_t is array (0 to 7, 0 to 7) of src_socket_t;
   constant BUS_SRC_MAP : bus_src_map_t := (
     0 => (SRC_NONE, SRC_IMM, SRC_RFR0, SRC_RFR2, SRC_ALU0_RES,   SRC_ALU1_RES,   SRC_LSU0_RDATA, SRC_GCU0_CSR),
     1 => (SRC_NONE, SRC_IMM, SRC_RFR1, SRC_RFR2, SRC_ALU0_RES,   SRC_SHIFT0_RES, SRC_LSU1_RDATA, SRC_GCU0_PC),

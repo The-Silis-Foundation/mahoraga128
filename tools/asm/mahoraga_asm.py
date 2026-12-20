@@ -134,7 +134,131 @@ def pack_move(guard: int, src: int, dst: int, dst_bits: int) -> int:
     return ((guard & 0x7) << (3 + dst_bits)) | ((src & 0x7) << dst_bits) | (dst & ((1 << dst_bits) - 1))
 
 
-def assemble_lines(lines: List[str]) -> List[int]:
+def _encode_g2(g: int) -> Optional[int]:
+    return {0: 0, 3: 1, 4: 2, 7: 3}.get(g)
+
+
+def _solve_bundle_64(
+    lineno: int,
+    resolved_moves: List[Tuple[int, bool, object, str]],
+    imm_val: Optional[int],
+    rfw0_port: Tuple[int, int],
+    rfw1_port: int,
+):
+    """Assign moves onto BUS0..3 for G_BUNDLE_W=64 (FMT=00 2B+IMM19, FMT=01 4B, FMT=10 1B+IMM32)."""
+    if rfw0_port[1] != 0 or rfw1_port != 0:
+        raise ValueError(f"Line {lineno}: G_BUNDLE_W=64 does not support RF_IND or RF_B (r32..r63) writes")
+    for _, is_rf, sk, _ in resolved_moves:
+        if is_rf and (sk[0] >= 32 or sk[1] != 0):
+            raise ValueError(f"Line {lineno}: G_BUNDLE_W=64 supports direct r0..r31 reads only: {sk}")
+
+    v_imm = 0 if imm_val is None else imm_val
+    fmts = []
+    if len(resolved_moves) <= 1 and (imm_val is not None) and not fits_signed(v_imm, 19):
+        fmts = [2]
+    elif imm_val is None:
+        if len(resolved_moves) <= 4:
+            fmts.append(1)
+        if len(resolved_moves) <= 2:
+            fmts.append(0)
+    elif fits_signed(v_imm, 19):
+        if len(resolved_moves) <= 2:
+            fmts.append(0)
+        if len(resolved_moves) <= 1:
+            fmts.append(2)
+    else:
+        fmts = [2]
+
+    fmt_buses = {0: [0, 1], 1: [0, 1, 2, 3], 2: [0]}
+    for fmt in fmts:
+        buses = fmt_buses[fmt]
+        if len(resolved_moves) > len(buses):
+            continue
+        # Validate guards for format
+        ok_guards = True
+        for g, _, _, _ in resolved_moves:
+            if fmt == 2 and g != 0:
+                ok_guards = False
+            elif fmt == 1 and _encode_g2(g) is None:
+                ok_guards = False
+        if not ok_guards:
+            continue
+
+        order = sorted(range(len(resolved_moves)), key=lambda i: 0 if resolved_moves[i][3] != "RFW0" else 1)
+        used_buses = set()
+        bus_map: Dict[int, Tuple[int, int, int]] = {}
+        port_to_key: Dict[int, object] = {}
+        key_to_port: Dict[object, int] = {}
+
+        def _src_code(b: int, name: str) -> Optional[int]:
+            lst = BUS_SRC_MAP[b]
+            return lst.index(name) if name in lst else None
+
+        def bt(pos: int) -> bool:
+            if pos == len(order):
+                return True
+            g, is_rf, sk, dst_name = resolved_moves[order[pos]]
+            for b in buses:
+                if b in used_buses:
+                    continue
+                if fmt == 0 and b == 1 and _encode_g2(g) is None:
+                    continue
+                d_code = BUS_DST_MAP[b].get(dst_name)
+                if d_code is None:
+                    continue
+                if is_rf:
+                    if sk in key_to_port:
+                        p = key_to_port[sk]
+                        if p not in (0, 1):
+                            continue
+                        s_code = _src_code(b, f"RFR{p}")
+                        if s_code is None:
+                            continue
+                        used_buses.add(b)
+                        bus_map[b] = (g, s_code, d_code)
+                        if bt(pos + 1):
+                            return True
+                        del bus_map[b]
+                        used_buses.remove(b)
+                    else:
+                        for p in (0, 1):
+                            if p in port_to_key:
+                                continue
+                            s_code = _src_code(b, f"RFR{p}")
+                            if s_code is None:
+                                continue
+                            used_buses.add(b)
+                            port_to_key[p] = sk
+                            key_to_port[sk] = p
+                            bus_map[b] = (g, s_code, d_code)
+                            if bt(pos + 1):
+                                return True
+                            del bus_map[b]
+                            del key_to_port[sk]
+                            del port_to_key[p]
+                            used_buses.remove(b)
+                else:
+                    s_code = _src_code(b, str(sk))
+                    if s_code is None:
+                        continue
+                    used_buses.add(b)
+                    bus_map[b] = (g, s_code, d_code)
+                    if bt(pos + 1):
+                        return True
+                    del bus_map[b]
+                    used_buses.remove(b)
+            return False
+
+        if bt(0):
+            return fmt, bus_map, port_to_key
+
+    raise ValueError(f"Line {lineno}: could not schedule moves onto 64-bit compact bundle: {resolved_moves} (imm={imm_val})")
+
+
+def assemble_lines(lines: List[str], bundle_w: int = 128) -> List[int]:
+    if bundle_w not in (64, 128):
+        raise ValueError(f"Invalid bundle_w={bundle_w}; expected 64 or 128")
+    pc_stride = bundle_w // 8
     # Pass 1: collect labels and clean lines
     labels: Dict[str, int] = {}
     bundles: List[Tuple[int, str]] = []
@@ -149,7 +273,7 @@ def assemble_lines(lines: List[str]) -> List[int]:
             lbl = lbl.strip()
             if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", lbl):
                 raise ValueError(f"Line {lineno}: invalid label '{lbl}'")
-            labels[lbl] = pc_idx * 16
+            labels[lbl] = pc_idx * pc_stride
             line = rest.strip()
             if not line:
                 break
@@ -350,6 +474,44 @@ def assemble_lines(lines: List[str]) -> List[int]:
                 assigned = (fmt, sol[0], sol[1])
                 break
 
+        if bundle_w == 64:
+            fmt, bus_map, port_to_key = _solve_bundle_64(lineno, resolved_moves, imm_val, rfw0_port, rfw1_port)
+            rfr0_idx = port_to_key.get(0, (0, 0, None))[0]
+            rfr1_idx = port_to_key.get(1, (0, 0, None))[0]
+            w0_idx = rfw0_port[0]
+
+            word = 0
+            word |= (fmt & 0x3) << 62
+            word |= (lane & 0x3) << 60
+            word |= (repeat & 0xF) << 56
+            word |= (halt & 0x1) << 55
+            word |= (rfr0_idx & 0x1F) << 50
+            word |= (rfr1_idx & 0x1F) << 45
+            word |= (w0_idx & 0x1F) << 40
+
+            def bslot64_g2(b: int) -> int:
+                g, s, d = bus_map.get(b, (0, 0, 0))
+                g2 = _encode_g2(g) if s != 0 and d != 0 else 0
+                return ((g2 & 0x3) << 8) | ((s & 0x7) << 5) | (d & 0x1F)
+
+            if fmt == 0:
+                g0, s0, d0 = bus_map.get(0, (0, 0, 0))
+                word |= pack_move(g0, s0, d0, 5) << 29
+                word |= bslot64_g2(1) << 19
+                word |= (v_imm & ((1 << 19) - 1))
+            elif fmt == 1:
+                word |= bslot64_g2(0) << 30
+                word |= bslot64_g2(1) << 20
+                word |= bslot64_g2(2) << 10
+                word |= bslot64_g2(3)
+            elif fmt == 2:
+                _, s0, d0 = bus_map.get(0, (0, 0, 0))
+                word |= (((s0 & 0x7) << 5) | (d0 & 0x1F)) << 32
+                word |= (v_imm & 0xFFFFFFFF)
+
+            machine_words.append(word)
+            continue
+
         if assigned is None:
             raise ValueError(f"Line {lineno}: could not schedule moves onto buses: {resolved_moves} (imm={imm_val})")
 
@@ -438,26 +600,28 @@ def validate_lines_against_arch(lines: List[str], arch_path: Path) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Mahoraga v0 128-bit TTA-SWAR Assembler")
+    ap = argparse.ArgumentParser(description="Mahoraga TTA-SWAR Assembler (64-bit / 128-bit bundles)")
     ap.add_argument("input", type=Path, help="Input .s assembly file")
     ap.add_argument("-o", "--output", type=Path, required=True, help="Output .hex file")
     ap.add_argument("--bin", type=Path, default=None, help="Optional raw binary output")
+    ap.add_argument("--bundle-w", type=int, choices=[64, 128], default=128, help="Bundle width in bits (64 or 128)")
     ap.add_argument("--archfile", type=Path, default=None, help="Optional arch_resolved.json to validate FU/bus limits")
     args = ap.parse_args()
 
     lines = args.input.read_text().splitlines()
     if args.archfile is not None:
         validate_lines_against_arch(lines, args.archfile)
-    words = assemble_lines(lines)
+    words = assemble_lines(lines, bundle_w=args.bundle_w)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text("\n".join(f"{w:032X}" for w in words) + "\n")
+    hex_w = args.bundle_w // 4
+    args.output.write_text("\n".join(f"{w:0{hex_w}X}" for w in words) + "\n")
 
     if args.bin is not None:
         args.bin.parent.mkdir(parents=True, exist_ok=True)
         with args.bin.open("wb") as f:
             for w in words:
-                f.write(w.to_bytes(16, byteorder="little"))
+                f.write(w.to_bytes(args.bundle_w // 8, byteorder="little"))
 
     print(f"[mahoraga_asm] Assembled {len(words)} bundles -> {args.output}")
     return 0

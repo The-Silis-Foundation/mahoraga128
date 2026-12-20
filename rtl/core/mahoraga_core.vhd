@@ -16,6 +16,7 @@ entity mahoraga_core is
     G_RF_INDIRECT_EN : boolean    := RF_INDIRECT_EN;
     G_SWAR_NIBBLE_EN : boolean    := SWAR_NIBBLE_EN;
     G_ALU_LATENCY    : integer range 1 to 2 := 2;
+    G_BUNDLE_W       : integer    := 128;
     G_PRIV_EN        : boolean    := false;
     G_MMU_EN         : boolean    := false;
     G_TLB_ENTRIES    : integer    := 16
@@ -184,7 +185,22 @@ architecture rtl of mahoraga_core is
   signal b1_we        : std_logic := '0';
   signal b1_data      : std_logic := '0';
 
+  function decode_g2(g2 : std_logic_vector(1 downto 0)) return guard_t is
+  begin
+    case g2 is
+      when "00"   => return GRD_ALWAYS;
+      when "01"   => return GRD_B0;
+      when "10"   => return GRD_NB0;
+      when others => return GRD_B1;
+    end case;
+  end function;
+
 begin
+
+  -- Elaboration check: G_BUNDLE_W valid values & narrow-bus requirement
+  assert (G_BUNDLE_W = 128) or (G_BUNDLE_W = 64 and NUM_BUSES <= 4)
+    report "mahoraga_core: G_BUNDLE_W=64 requires NUM_BUSES <= 4; valid values are 64 or 128"
+    severity failure;
 
   -- ---------------------------------------------------------------------------
   -- Stall, Memory Requests, and Debug Outputs
@@ -280,28 +296,51 @@ begin
   end process;
 
   -- ---------------------------------------------------------------------------
-  -- Bundle Header & RF-Index Field Group Decode
+  -- Bundle Header & RF-Index Field Group Decode (128-bit full or 64-bit compact)
   -- ---------------------------------------------------------------------------
-  fmt_f    <= active_inst(127 downto 126);
-  lane_f   <= active_inst(125 downto 124);
-  repeat_f <= active_inst(123 downto 120);
-  halt_f   <= active_inst(119);
+  gen_hdr_128 : if G_BUNDLE_W = 128 generate
+    fmt_f    <= active_inst(127 downto 126);
+    lane_f   <= active_inst(125 downto 124);
+    repeat_f <= active_inst(123 downto 120);
+    halt_f   <= active_inst(119);
 
-  -- Split Dual-Bank RF_IDX [116:84]:
-  -- RFR0 [116:111] (IND+5b), RFR1 [110:105] (IND+5b), RFR2 [104:100] (5b),
-  -- RFR3 [99:95] (5b), RFW0 [94:89] (IND+5b), RFW1 [88:84] (5b)
-  rfr_ind(0)  <= active_inst(116);
-  rfr_addr(0) <= '0' & active_inst(115 downto 111);
-  rfr_ind(1)  <= active_inst(110);
-  rfr_addr(1) <= '0' & active_inst(109 downto 105);
-  rfr_ind(2)  <= '0';
-  rfr_addr(2) <= '1' & active_inst(104 downto 100);
-  rfr_ind(3)  <= '0';
-  rfr_addr(3) <= '1' & active_inst(99 downto 95);
-  rfw_ind(0)  <= active_inst(94);
-  rfw_addr(0) <= '0' & active_inst(93 downto 89);
-  rfw_ind(1)  <= '0';
-  rfw_addr(1) <= '1' & active_inst(88 downto 84);
+    -- Split Dual-Bank RF_IDX [116:84]:
+    -- RFR0 [116:111] (IND+5b), RFR1 [110:105] (IND+5b), RFR2 [104:100] (5b),
+    -- RFR3 [99:95] (5b), RFW0 [94:89] (IND+5b), RFW1 [88:84] (5b)
+    rfr_ind(0)  <= active_inst(116);
+    rfr_addr(0) <= '0' & active_inst(115 downto 111);
+    rfr_ind(1)  <= active_inst(110);
+    rfr_addr(1) <= '0' & active_inst(109 downto 105);
+    rfr_ind(2)  <= '0';
+    rfr_addr(2) <= '1' & active_inst(104 downto 100);
+    rfr_ind(3)  <= '0';
+    rfr_addr(3) <= '1' & active_inst(99 downto 95);
+    rfw_ind(0)  <= active_inst(94);
+    rfw_addr(0) <= '0' & active_inst(93 downto 89);
+    rfw_ind(1)  <= '0';
+    rfw_addr(1) <= '1' & active_inst(88 downto 84);
+  end generate gen_hdr_128;
+
+  gen_hdr_64 : if G_BUNDLE_W = 64 generate
+    fmt_f    <= active_inst(63 downto 62);
+    lane_f   <= active_inst(61 downto 60);
+    repeat_f <= active_inst(59 downto 56);
+    halt_f   <= active_inst(55);
+
+    -- Compact RF_IDX [54:40]: RFR0 [54:50], RFR1 [49:45], RFW0 [44:40] (direct r0..r31)
+    rfr_ind(0)  <= '0';
+    rfr_addr(0) <= '0' & active_inst(54 downto 50);
+    rfr_ind(1)  <= '0';
+    rfr_addr(1) <= '0' & active_inst(49 downto 45);
+    rfr_ind(2)  <= '0';
+    rfr_addr(2) <= (others => '0');
+    rfr_ind(3)  <= '0';
+    rfr_addr(3) <= (others => '0');
+    rfw_ind(0)  <= '0';
+    rfw_addr(0) <= '0' & active_inst(44 downto 40);
+    rfw_ind(1)  <= '0';
+    rfw_addr(1) <= (others => '0');
+  end generate gen_hdr_64;
 
   -- ---------------------------------------------------------------------------
   -- Format-Multiplexed Move Slots & Immediate Decode
@@ -319,7 +358,47 @@ begin
     clear_slots;
     imm_val <= (others => '0');
 
-    case fmt_f is
+    if G_BUNDLE_W = 64 then
+      case fmt_f is
+        when "00" => -- 2-bus + IMM19
+          bus_guard(0)    <= active_inst(39 downto 37);
+          bus_src_sock(0) <= decode_src_sock(0, active_inst(36 downto 34));
+          bus_dst_code(0) <= to_integer(unsigned(active_inst(33 downto 29)));
+
+          bus_guard(1)    <= decode_g2(active_inst(28 downto 27));
+          bus_src_sock(1) <= decode_src_sock(1, active_inst(26 downto 24));
+          bus_dst_code(1) <= to_integer(unsigned(active_inst(23 downto 19)));
+
+          imm_val <= std_logic_vector(resize(signed(active_inst(18 downto 0)), XLEN));
+
+        when "01" => -- 4-bus compact (G2+S3+D5 per slot)
+          bus_guard(0)    <= decode_g2(active_inst(39 downto 38));
+          bus_src_sock(0) <= decode_src_sock(0, active_inst(37 downto 35));
+          bus_dst_code(0) <= to_integer(unsigned(active_inst(34 downto 30)));
+
+          bus_guard(1)    <= decode_g2(active_inst(29 downto 28));
+          bus_src_sock(1) <= decode_src_sock(1, active_inst(27 downto 25));
+          bus_dst_code(1) <= to_integer(unsigned(active_inst(24 downto 20)));
+
+          bus_guard(2)    <= decode_g2(active_inst(19 downto 18));
+          bus_src_sock(2) <= decode_src_sock(2, active_inst(17 downto 15));
+          bus_dst_code(2) <= to_integer(unsigned(active_inst(14 downto 10)));
+
+          bus_guard(3)    <= decode_g2(active_inst(9 downto 8));
+          bus_src_sock(3) <= decode_src_sock(3, active_inst(7 downto 5));
+          bus_dst_code(3) <= to_integer(unsigned(active_inst(4 downto 0)));
+
+        when "10" => -- 1-bus unguarded + IMM32
+          bus_guard(0)    <= GRD_ALWAYS;
+          bus_src_sock(0) <= decode_src_sock(0, active_inst(39 downto 37));
+          bus_dst_code(0) <= to_integer(unsigned(active_inst(36 downto 32)));
+          imm_val         <= std_logic_vector(resize(signed(active_inst(31 downto 0)), XLEN));
+
+        when others =>
+          null;
+      end case;
+    else
+      case fmt_f is
       when FMT_6BUS_IMM21 =>
         -- BUS0 [83:73] (G3+S3+D5)
         bus_guard(0)    <= active_inst(83 downto 81);
@@ -415,7 +494,8 @@ begin
 
       when others =>
         null;
-    end case;
+      end case;
+    end if;
   end process;
 
   -- ---------------------------------------------------------------------------
@@ -812,6 +892,9 @@ begin
         G_DIV_EN         => G_FU_DIV_EN,
         G_RF_INDIRECT_EN => G_RF_INDIRECT_EN,
         G_SWAR_NIBBLE_EN => G_SWAR_NIBBLE_EN,
+        G_ALU_LATENCY    => G_ALU_LATENCY,
+        G_BUNDLE_W       => G_BUNDLE_W,
+        G_TLB_ENTRIES    => G_TLB_ENTRIES,
         G_PRIV_EN        => G_PRIV_EN,
         G_MMU_EN         => G_MMU_EN
       )

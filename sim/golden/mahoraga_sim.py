@@ -105,6 +105,8 @@ class MahoragaGoldenSim:
         imem_depth: int = 1024,
         dmem_depth: int = 4096,
         alu_latency: int = 2,
+        bundle_w: int = 128,
+        num_buses: int = 8,
         priv_en: bool = False,
         mmu_en: bool = False,
         tlb_entries: int = 16,
@@ -117,6 +119,10 @@ class MahoragaGoldenSim:
         self.imem = list(imem_words) + [0] * max(0, imem_depth - len(imem_words))
         self.dmem = [0] * dmem_depth  # 32-bit words
         self.alu_latency = int(alu_latency)
+        self.bundle_w = int(bundle_w)
+        self.num_buses = int(num_buses)
+        self.pc_inc = self.bundle_w // 8
+        self.pc_shift = 3 if self.bundle_w == 64 else 4
         self.priv_en = bool(priv_en or mmu_en)
         self.mmu_en = bool(mmu_en)
         self.tlb_entries = int(tlb_entries)
@@ -161,6 +167,11 @@ class MahoragaGoldenSim:
         self.tlb: List[dict] = [{"valid": 0} for _ in range(self.tlb_entries)]
         self.last_itlb: dict = {"valid": 0}
         self.last_dtlb: dict = {"valid": 0}
+        self.l0_i_ctx = 0
+        self.l0_i_ex_ok = 0
+        self.l0_d_ctx = 0
+        self.l0_d_rd_ok = 0
+        self.l0_d_wr_ok = 0
         self.tlb_repl = 0
         self.ptw_state = "IDLE"
         self.ptw_va = 0
@@ -253,7 +264,42 @@ class MahoragaGoldenSim:
             return self.flags["b1"] == 1
         return False
 
+    def _decode_g2(self, g2: int) -> int:
+        return (0, 3, 4, 7)[g2 & 0x3]
+
     def decode_bundle(self, inst: int):
+        if self.bundle_w == 64:
+            fmt = (inst >> 62) & 0x3
+            lane = (inst >> 60) & 0x3
+            repeat = (inst >> 56) & 0xF
+            halt = (inst >> 55) & 0x1
+            f_r0 = (inst >> 50) & 0x1F
+            f_r1 = (inst >> 45) & 0x1F
+            f_w0 = (inst >> 40) & 0x1F
+            rfr = [(0, f_r0), (0, f_r1), (0, 32), (0, 32)]
+            rfw = ((0, f_w0), (0, 32))
+            slots: Dict[int, Tuple[int, str, str]] = {}
+            imm = 0
+
+            def dec_slot64(b: int, g: int, s: int, d: int):
+                s_name = BUS_SRC_MAP[b][s]
+                d_name = self.rev_dst[b].get(d, "NONE")
+                slots[b] = (g, s_name, d_name)
+
+            if fmt == 0:  # 2-bus + IMM19
+                dec_slot64(0, (inst >> 37) & 0x7, (inst >> 34) & 0x7, (inst >> 29) & 0x1F)
+                dec_slot64(1, self._decode_g2((inst >> 27) & 0x3), (inst >> 24) & 0x7, (inst >> 19) & 0x1F)
+                imm = u32(sext(inst & ((1 << 19) - 1), 19))
+            elif fmt == 1:  # 4-bus compact (G2+S3+D5)
+                dec_slot64(0, self._decode_g2((inst >> 38) & 0x3), (inst >> 35) & 0x7, (inst >> 30) & 0x1F)
+                dec_slot64(1, self._decode_g2((inst >> 28) & 0x3), (inst >> 25) & 0x7, (inst >> 20) & 0x1F)
+                dec_slot64(2, self._decode_g2((inst >> 18) & 0x3), (inst >> 15) & 0x7, (inst >> 10) & 0x1F)
+                dec_slot64(3, self._decode_g2((inst >> 8) & 0x3), (inst >> 5) & 0x7, inst & 0x1F)
+            elif fmt == 2:  # 1-bus unguarded + IMM32
+                dec_slot64(0, 0, (inst >> 37) & 0x7, (inst >> 32) & 0x1F)
+                imm = u32(inst & 0xFFFFFFFF)
+            return fmt, lane, repeat, halt, rfr, rfw, slots, imm
+
         fmt = (inst >> 126) & 0x3
         lane = (inst >> 124) & 0x3
         repeat = (inst >> 120) & 0xF
@@ -377,6 +423,17 @@ class MahoragaGoldenSim:
                 return e
         return None
 
+    def _set_l0(self, entry: dict, is_fetch: int) -> None:
+        if is_fetch:
+            self.last_itlb = entry
+            self.l0_i_ctx = self.priv_mode & 0x3
+            self.l0_i_ex_ok = 1 if self._sv32_check_perm(entry["perm"], 1, 0) else 0
+        else:
+            self.last_dtlb = entry
+            self.l0_d_ctx = ((self.priv_mode & 0x3) << 2) | (((self.mstatus >> 18) & 1) << 1) | ((self.mstatus >> 19) & 1)
+            self.l0_d_rd_ok = 1 if self._sv32_check_perm(entry["perm"], 0, 0) else 0
+            self.l0_d_wr_ok = 1 if self._sv32_check_perm(entry["perm"], 0, 1) else 0
+
     def _sv32_fill(self, va: int, pte: int, is_mega: bool, is_fetch: int) -> None:
         asid = (self.satp >> 22) & 0x1FF
         entry = {
@@ -389,10 +446,7 @@ class MahoragaGoldenSim:
             "perm": pte & 0xFF,
         }
         self.tlb[self.tlb_repl] = entry
-        if is_fetch:
-            self.last_itlb = entry
-        else:
-            self.last_dtlb = entry
+        self._set_l0(entry, is_fetch)
         self.tlb_repl = (self.tlb_repl + 1) % self.tlb_entries
 
     def step(self, cycle: int) -> str:
@@ -540,10 +594,12 @@ class MahoragaGoldenSim:
         ifetch_pa = ifetch_va
         xlate = self.mmu_en and ((self.satp >> 31) & 1) == 1 and self.priv_mode != 3
         if self.mmu_en:
-            d_hit = xlate and self._sv32_entry_match(self.last_dtlb, req0_virt[3])
-            d_ok = d_hit and self._sv32_check_perm(self.last_dtlb["perm"], 0, req0_virt[1])
-            i_hit = xlate and self._sv32_entry_match(self.last_itlb, ifetch_va)
-            i_ok = i_hit and self._sv32_check_perm(self.last_itlb["perm"], 1, 0)
+            d_ctx_now = ((self.priv_mode & 0x3) << 2) | (((self.mstatus >> 18) & 1) << 1) | ((self.mstatus >> 19) & 1)
+            i_ctx_now = self.priv_mode & 0x3
+            d_hit = xlate and self._sv32_entry_match(self.last_dtlb, req0_virt[3]) and (self.l0_d_ctx == d_ctx_now)
+            d_ok = d_hit and ((self.l0_d_wr_ok == 1) if req0_virt[1] else (self.l0_d_rd_ok == 1))
+            i_hit = xlate and self._sv32_entry_match(self.last_itlb, ifetch_va) and (self.l0_i_ctx == i_ctx_now)
+            i_ok = i_hit and (self.l0_i_ex_ok == 1)
             if self.ptw_state == "IDLE" and xlate:
                 if req0_virt[0]:
                     if d_hit and d_ok:
@@ -583,7 +639,7 @@ class MahoragaGoldenSim:
         if self.mmu_en and mmu_stall:
             flg_str = f"{self.flags['z']}{self.flags['c']}{self.flags['any']}{self.flags['all']}{self.flags['ev']}"
             trace_line = (
-                f"CYC={cycle} VAL=0 PC={self.pc_exec:08X} MOVES=00 "
+                f"CYC={cycle} VAL=0 PC={self.pc_exec:08X} MOVES={0:0{1 if self.num_buses <= 4 else 2}X} "
                 f"RFWE=0 RFWA=00 RFWD=00000000 FLG={flg_str} "
                 f"MEMWE0=0 MEMA0={req0_phys[3]:08X} MEMD0={req0_phys[4]:08X} "
                 f"MEMWE1=0 MEMA1=00000000 MEMD1=00000000"
@@ -593,6 +649,11 @@ class MahoragaGoldenSim:
                 self.tlb = [{"valid": 0} for _ in range(self.tlb_entries)]
                 self.last_itlb = {"valid": 0}
                 self.last_dtlb = {"valid": 0}
+                self.l0_i_ctx = 0
+                self.l0_i_ex_ok = 0
+                self.l0_d_ctx = 0
+                self.l0_d_rd_ok = 0
+                self.l0_d_wr_ok = 0
                 self.tlb_repl = 0
                 self.ptw_state = "IDLE"
                 self.sfence_reg = 0
@@ -606,10 +667,7 @@ class MahoragaGoldenSim:
             elif self.ptw_state == "LOOKUP":
                 hit_e = self._sv32_lookup(self.ptw_va, self.ptw_fetch, self.ptw_store)
                 if hit_e is not None:
-                    if self.ptw_fetch:
-                        self.last_itlb = hit_e
-                    else:
-                        self.last_dtlb = hit_e
+                    self._set_l0(hit_e, self.ptw_fetch)
                     if self._sv32_check_perm(hit_e["perm"], self.ptw_fetch, self.ptw_store):
                         self.ptw_state = "IDLE"
                     else:
@@ -678,7 +736,10 @@ class MahoragaGoldenSim:
                 elif sel == 4 and self.priv_mode == 0:  # SFENCE.VMA violation
                     trap_fire, trap_cause, trap_tval = True, 2, gcu_t_b
             elif gcu_t_we and gcu_t_op in ("CSR_RD", "CSR_WR"):
-                if 0x40 <= v_csr <= 0x4F and self.priv_mode != 3:
+                if 0x4A <= v_csr <= 0x4D:
+                    if gcu_t_op == "CSR_WR" or self.priv_mode == 0:
+                        trap_fire, trap_cause, trap_tval = True, 2, v_csr
+                elif 0x40 <= v_csr <= 0x4F and self.priv_mode != 3:
                     trap_fire, trap_cause, trap_tval = True, 2, v_csr
                 elif 0x50 <= v_csr <= 0x5F and self.priv_mode == 0:
                     trap_fire, trap_cause, trap_tval = True, 2, v_csr
@@ -701,7 +762,7 @@ class MahoragaGoldenSim:
         trace_moves = 0 if (self.mmu_en and mmu_ifault) else bus_active
         flg_str = f"{self.flags['z']}{self.flags['c']}{self.flags['any']}{self.flags['all']}{self.flags['ev']}"
         trace_line = (
-            f"CYC={cycle} VAL={bundle_val} PC={self.pc_exec:08X} MOVES={trace_moves:02X} "
+            f"CYC={cycle} VAL={bundle_val} PC={self.pc_exec:08X} MOVES={trace_moves:0{1 if self.num_buses <= 4 else 2}X} "
             f"RFWE={rfw_we_eff} RFWA={rfw_eff:02d} RFWD={rfw_data:08X} FLG={flg_str} "
             f"MEMWE0={req0[1]} MEMA0={req0[3]:08X} MEMD0={req0[4]:08X} "
             f"MEMWE1={req1[1]} MEMA1={req1[3]:08X} MEMD1={req1[4]:08X}"
@@ -743,7 +804,7 @@ class MahoragaGoldenSim:
         # 2. Clock Edge Updates
         # IMEM sync read
         if not self.halted:
-            idx = (self.pc_fetch >> 4) % len(self.imem)
+            idx = (self.pc_fetch >> self.pc_shift) % len(self.imem)
             self.imem_rdata = self.imem[idx]
 
         # DMEM / Linux SoC MMIO + external RAM sync read/write
@@ -1149,6 +1210,11 @@ class MahoragaGoldenSim:
                 self.tlb = [{"valid": 0} for _ in range(self.tlb_entries)]
                 self.last_itlb = {"valid": 0}
                 self.last_dtlb = {"valid": 0}
+                self.l0_i_ctx = 0
+                self.l0_i_ex_ok = 0
+                self.l0_d_ctx = 0
+                self.l0_d_rd_ok = 0
+                self.l0_d_wr_ok = 0
                 self.tlb_repl = 0
                 self.ptw_state = "IDLE"
                 self.sfence_reg = 0
@@ -1190,7 +1256,7 @@ class MahoragaGoldenSim:
                 self.tbl_jump_pend = 1
                 self.tbl_idx = gcu_t_b
             elif gcu_t_op == "CSR_RD":
-                addr = (gcu_t_b & 0xFF) if self.priv_en else (gcu_t_b & 0x1F)
+                addr = gcu_t_b & 0xFF
                 if addr == 0x00:
                     self.gcu_csr = self.wcoll_sticky | (self.halted << 1) | (self.err_sticky << 2)
                 elif addr == 0x01:
@@ -1219,6 +1285,19 @@ class MahoragaGoldenSim:
                 elif self.priv_en and addr == 0x47: self.gcu_csr = self.mscratch
                 elif self.priv_en and addr == 0x48: self.gcu_csr = self.medeleg
                 elif self.priv_en and addr == 0x49: self.gcu_csr = self.mideleg
+                elif addr == 0x4A:
+                    bw_enc = 0 if self.bundle_w == 64 else 1
+                    self.gcu_csr = ((self.num_buses & 0xF) << 4) | (bw_enc << 8) | ((self.alu_latency & 0x3) << 10) | (64 << 12) | (1 << 20) | (1 << 21)
+                elif addr == 0x4B:
+                    n_alu = 2 if self.num_buses >= 8 else 1
+                    n_lsu = 2 if self.num_buses >= 8 else 1
+                    self.gcu_csr = (n_alu & 0xF) | ((n_lsu & 0xF) << 4) | (1 << 8) | (1 << 12) | (1 << 13) | (4 << 16) | (1 << 24)
+                elif addr == 0x4C:
+                    mmu_m = 1 if self.mmu_en else 0
+                    tlb_e = self.tlb_entries if self.mmu_en else 0
+                    self.gcu_csr = mmu_m | ((tlb_e & 0x3F) << 2) | ((1 if self.priv_en else 0) << 24)
+                elif addr == 0x4D:
+                    self.gcu_csr = 0x0070
                 elif self.priv_en and addr == 0x50: self.gcu_csr = self.mstatus & self.SSTATUS_MASK
                 elif self.priv_en and addr == 0x51: self.gcu_csr = self.stvec
                 elif self.priv_en and addr == 0x52: self.gcu_csr = self.sepc
@@ -1287,12 +1366,12 @@ class MahoragaGoldenSim:
                 self.rep_cnt -= 1
                 if self.rep_cnt == 0:
                     self.pc_exec = self.pc_fetch
-                    self.pc_fetch = u32(self.pc_fetch + 16)
+                    self.pc_fetch = u32(self.pc_fetch + self.pc_inc)
             elif bundle_val and repeat != 0:
                 self.rep_cnt = repeat
             else:
                 self.pc_exec = self.pc_fetch
-                self.pc_fetch = u32(self.pc_fetch + 16)
+                self.pc_fetch = u32(self.pc_fetch + self.pc_inc)
 
         # Fetch pipeline registers (sees pre-edge gcu_redirect)
         if not self.halted:
@@ -1320,6 +1399,8 @@ def main() -> int:
     ap.add_argument("--profile", action="store_true", help="Print bus/FU utilization heatmap")
     ap.add_argument("--archfile", type=Path, default=None, help="Optional arch_resolved.json to verify FU/bus usage")
     ap.add_argument("--alu-lat", type=int, choices=[1, 2], default=None, help="Override ALU_SWAR latency (1 or 2 cycles)")
+    ap.add_argument("--bundle-w", type=int, choices=[64, 128], default=128, help="Bundle width in bits (64 or 128)")
+    ap.add_argument("--num-buses", type=int, default=8, help="Active transport bus count (for MARCH_CFG0/1)")
     ap.add_argument("--priv", action="store_true", help="Enable privilege modes and precise traps (G_PRIV_EN=true)")
     ap.add_argument("--mmu", action="store_true", help="Enable Sv32 MMU/TLB (implies --priv)")
     ap.add_argument("--fault-pc", type=lambda s: int(s, 0), default=None, help="Inject 1-cycle dmem_fault_i at bundle PC")
@@ -1351,6 +1432,8 @@ def main() -> int:
         imem_depth=max(args.imem_depth, len(words) + 16),
         dmem_depth=args.dmem_depth,
         alu_latency=alu_lat,
+        bundle_w=args.bundle_w,
+        num_buses=args.num_buses,
         priv_en=priv_en,
         mmu_en=mmu_en,
         fault_pc=args.fault_pc,

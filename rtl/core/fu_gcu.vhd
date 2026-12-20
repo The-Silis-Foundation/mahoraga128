@@ -13,6 +13,9 @@ entity fu_gcu is
     G_DIV_EN         : boolean := FU_DIV_EN;
     G_RF_INDIRECT_EN : boolean := RF_INDIRECT_EN;
     G_SWAR_NIBBLE_EN : boolean := SWAR_NIBBLE_EN;
+    G_ALU_LATENCY    : integer range 1 to 2 := 2;
+    G_BUNDLE_W       : integer := 128;
+    G_TLB_ENTRIES    : integer := 16;
     G_PRIV_EN        : boolean := false;
     G_MMU_EN         : boolean := false
   );
@@ -73,7 +76,7 @@ entity fu_gcu is
 end entity fu_gcu;
 
 architecture rtl of fu_gcu is
-  constant PC_INC : unsigned(XLEN-1 downto 0) := to_unsigned(INST_WIDTH / 8, XLEN);
+  constant PC_INC : unsigned(XLEN-1 downto 0) := to_unsigned(G_BUNDLE_W / 8, XLEN);
 
   -- CSR Addresses
   constant CSR_STATUS  : natural := CSR_STATUS_ADDR;
@@ -158,6 +161,56 @@ architecture rtl of fu_gcu is
     if G_MMU_EN       then v(9) := '1'; end if;
     v(15 downto 8) := std_logic_vector(to_unsigned(RF_NUM_REGS, 8));
     v(23 downto 16) := std_logic_vector(to_unsigned(N_GCU, 8));
+    return std_logic_vector(resize(unsigned(v), XLEN));
+  end function;
+
+  function build_march_cfg0 return xlen_t is
+    variable v : std_logic_vector(31 downto 0) := (others => '0');
+  begin
+    if XLEN = 64 then v(3 downto 0) := x"1"; else v(3 downto 0) := x"0"; end if;
+    v(7 downto 4)   := std_logic_vector(to_unsigned(NUM_BUSES, 4));
+    if G_BUNDLE_W = 64 then v(9 downto 8) := "00"; else v(9 downto 8) := "01"; end if;
+    v(11 downto 10) := std_logic_vector(to_unsigned(G_ALU_LATENCY, 2));
+    v(19 downto 12) := std_logic_vector(to_unsigned(RF_NUM_REGS, 8));
+    if G_RF_INDIRECT_EN then v(20) := '1'; end if;
+    v(21) := '1'; -- native BOOL_RF (B0/B1) present
+    return std_logic_vector(resize(unsigned(v), XLEN));
+  end function;
+
+  function build_march_cfg1 return xlen_t is
+    variable v : std_logic_vector(31 downto 0) := (others => '0');
+  begin
+    v(3 downto 0)   := std_logic_vector(to_unsigned(N_ALU_SWAR, 4));
+    v(7 downto 4)   := std_logic_vector(to_unsigned(N_LSU, 4));
+    v(11 downto 8)  := std_logic_vector(to_unsigned(N_MUL_DIV, 4));
+    if G_DIV_EN then v(12) := '1'; end if;
+    v(15 downto 13) := std_logic_vector(to_unsigned(N_SHIFT_PERM, 3));
+    if G_SWAR_NIBBLE_EN then
+      v(19 downto 16) := std_logic_vector(to_unsigned(8, 4));
+    else
+      v(19 downto 16) := std_logic_vector(to_unsigned(4, 4));
+    end if;
+    if FU_FPU_F_EN then v(23 downto 20) := x"1"; else v(23 downto 20) := x"0"; end if;
+    v(24) := '1'; -- 2-stage hardware PEXT present
+    return std_logic_vector(resize(unsigned(v), XLEN));
+  end function;
+
+  function build_march_cfg2 return xlen_t is
+    variable v : std_logic_vector(31 downto 0) := (others => '0');
+  begin
+    if G_MMU_EN then
+      if XLEN = 64 then v(1 downto 0) := "10"; else v(1 downto 0) := "01"; end if;
+      v(7 downto 2) := std_logic_vector(to_unsigned(G_TLB_ENTRIES, 6));
+    end if;
+    if G_PRIV_EN then v(24) := '1'; end if;
+    if FU_AMO_EN then v(25) := '1'; end if;
+    return std_logic_vector(resize(unsigned(v), XLEN));
+  end function;
+
+  function build_march_cfg3 return xlen_t is
+    variable v : std_logic_vector(31 downto 0) := (others => '0');
+  begin
+    v(15 downto 0) := x"0070"; -- ARCH_REV v0.7.0
     return std_logic_vector(resize(unsigned(v), XLEN));
   end function;
 
@@ -249,7 +302,13 @@ begin
           v_tval  := trig_b_i;
         end if;
       elsif trig_we_i = '1' and (trig_op_i = GCU_OP_CSR_RD or trig_op_i = GCU_OP_CSR_WR) then
-        if v_csr >= 16#40# and v_csr <= 16#4F# and priv_mode_reg /= PRIV_M then
+        if v_csr >= CSR_MARCH_CFG0_ADDR and v_csr <= CSR_MARCH_CFG3_ADDR then
+          if trig_op_i = GCU_OP_CSR_WR or priv_mode_reg = PRIV_U then
+            v_fire  := true;
+            v_cause := 2;
+            v_tval  := std_logic_vector(to_unsigned(v_csr, XLEN));
+          end if;
+        elsif v_csr >= 16#40# and v_csr <= 16#4F# and priv_mode_reg /= PRIV_M then
           v_fire  := true;
           v_cause := 2;
           v_tval  := std_logic_vector(to_unsigned(v_csr, XLEN));
@@ -424,11 +483,7 @@ begin
               tbl_idx_reg   <= trig_b_i;
 
             when GCU_OP_CSR_RD =>
-              if G_PRIV_EN then
-                v_csr_addr := to_integer(unsigned(trig_b_i(7 downto 0)));
-              else
-                v_csr_addr := to_integer(unsigned(trig_b_i(4 downto 0)));
-              end if;
+              v_csr_addr := to_integer(unsigned(trig_b_i(7 downto 0)));
               case v_csr_addr is
                 when CSR_STATUS =>
                   v_status := (others => '0');
@@ -482,6 +537,14 @@ begin
                   if G_PRIV_EN then csr_rdata_reg <= medeleg_reg; else csr_rdata_reg <= (others => '0'); end if;
                 when CSR_MIDELEG_ADDR =>
                   if G_PRIV_EN then csr_rdata_reg <= mideleg_reg; else csr_rdata_reg <= (others => '0'); end if;
+                when CSR_MARCH_CFG0_ADDR =>
+                  csr_rdata_reg <= build_march_cfg0;
+                when CSR_MARCH_CFG1_ADDR =>
+                  csr_rdata_reg <= build_march_cfg1;
+                when CSR_MARCH_CFG2_ADDR =>
+                  csr_rdata_reg <= build_march_cfg2;
+                when CSR_MARCH_CFG3_ADDR =>
+                  csr_rdata_reg <= build_march_cfg3;
                 when CSR_SSTATUS_ADDR =>
                   if G_PRIV_EN then csr_rdata_reg <= mstatus_reg and SSTATUS_MASK; else csr_rdata_reg <= (others => '0'); end if;
                 when CSR_STVEC_ADDR =>

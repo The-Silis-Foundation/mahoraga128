@@ -16,7 +16,7 @@ WAVE_GHW  := $(BUILD_DIR)/tb_mahoraga.ghw
 
 TESTS     := test_smoke test_hardening
 
-.PHONY: all test test-generics test-stalls test-realtime test-verif test-priv test-mmu test-linux-soc test-linux-sv32 fast-sim compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
+.PHONY: all test test-generics test-stalls test-realtime test-verif test-priv test-mmu test-arch-cfg test-linux-soc test-linux-sv32 fast-sim compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
 
 all: test
 
@@ -74,12 +74,55 @@ test-generics: lint
 	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_ALU_LATENCY=1 --stop-time=1ns
 	@echo "=== [8/9] G_PRIV_EN=true ==="
 	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_PRIV_EN=true --stop-time=1ns
-	@echo "=== [9/9] G_PRIV_EN=true, G_MMU_EN=true ==="
+	@echo "=== [9/10] G_PRIV_EN=true, G_MMU_EN=true ==="
 	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_PRIV_EN=true -gG_MMU_EN=true --stop-time=1ns
+	@echo "=== [10/10] G_BUNDLE_W=64, NUM_BUSES=4, N_ALU_SWAR=1, N_LSU=1 ==="
+	mkdir -p $(BUILD_DIR)/gen_b64
+	sed -e 's/constant NUM_BUSES[[:space:]]*:[[:space:]]*natural[[:space:]]*:=[[:space:]]*8;/constant NUM_BUSES : natural := 4;/' \
+	    -e 's/constant N_ALU_SWAR[[:space:]]*:[[:space:]]*natural[[:space:]]*:=[[:space:]]*2;/constant N_ALU_SWAR : natural := 1;/' \
+	    -e 's/constant N_LSU[[:space:]]*:[[:space:]]*natural[[:space:]]*:=[[:space:]]*2;/constant N_LSU : natural := 1;/' \
+	    rtl/core/mahoraga_pkg.vhd > $(BUILD_DIR)/gen_b64/mahoraga_pkg.vhd
+	$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_b64 $(BUILD_DIR)/gen_b64/mahoraga_pkg.vhd
+	@for f in $(filter-out rtl/core/mahoraga_pkg.vhd,$(RTL_FILES)); do \
+		$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_b64 $$f || exit 1; \
+	done
+	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_b64 mahoraga_top_min
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_b64 mahoraga_top_min -gG_BUNDLE_W=64 --stop-time=1ns
 	@echo "=== ALL 9 GENERIC CONFIGURATIONS COMPILED & ELABORATED CLEANLY ==="
 
 test-priv: lint
 	python3 tools/run_priv_test.py
+
+test-arch-cfg: lint
+	@echo "=== [1/2] MARCH_CFG0..3 lockstep (8-bus, G_BUNDLE_W=128) ==="
+	python3 tools/asm/mahoraga_asm.py sw/tests/test_arch_discovery.s -o $(BUILD_DIR)/test_arch_cfg_128.hex --bundle-w 128
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/test_arch_cfg_128.hex \
+		-gG_TRACE_FILE=$(BUILD_DIR)/test_arch_cfg_128_rtl.txt \
+		-gG_MAX_CYCLES=200 -gG_BUNDLE_W=128
+	python3 sim/golden/mahoraga_sim.py $(BUILD_DIR)/test_arch_cfg_128.hex \
+		--bundle-w 128 --num-buses 8 -t $(BUILD_DIR)/test_arch_cfg_128_gld.txt --max-cycles 200
+	python3 tools/trace_diff.py $(BUILD_DIR)/test_arch_cfg_128_rtl.txt $(BUILD_DIR)/test_arch_cfg_128_gld.txt
+	@echo "=== [2/2] MARCH_CFG0..3 + compact 64-bit bundle lockstep (4-bus, G_BUNDLE_W=64) ==="
+	mkdir -p $(BUILD_DIR)/gen_b64
+	sed -e 's/constant NUM_BUSES[[:space:]]*:[[:space:]]*natural[[:space:]]*:=[[:space:]]*8;/constant NUM_BUSES : natural := 4;/' \
+	    -e 's/constant N_ALU_SWAR[[:space:]]*:[[:space:]]*natural[[:space:]]*:=[[:space:]]*2;/constant N_ALU_SWAR : natural := 1;/' \
+	    -e 's/constant N_LSU[[:space:]]*:[[:space:]]*natural[[:space:]]*:=[[:space:]]*2;/constant N_LSU : natural := 1;/' \
+	    rtl/core/mahoraga_pkg.vhd > $(BUILD_DIR)/gen_b64/mahoraga_pkg.vhd
+	$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_b64 $(BUILD_DIR)/gen_b64/mahoraga_pkg.vhd
+	@for f in $(filter-out rtl/core/mahoraga_pkg.vhd,$(RTL_FILES)); do \
+		$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_b64 $$f || exit 1; \
+	done
+	$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_b64 sim/tb/tb_mahoraga.vhd
+	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_b64 tb_mahoraga
+	python3 tools/asm/mahoraga_asm.py sw/tests/test_arch_discovery.s -o $(BUILD_DIR)/test_arch_cfg_64.hex --bundle-w 64
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_b64 tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/test_arch_cfg_64.hex \
+		-gG_TRACE_FILE=$(BUILD_DIR)/test_arch_cfg_64_rtl.txt \
+		-gG_MAX_CYCLES=200 -gG_BUNDLE_W=64
+	python3 sim/golden/mahoraga_sim.py $(BUILD_DIR)/test_arch_cfg_64.hex \
+		--bundle-w 64 --num-buses 4 -t $(BUILD_DIR)/test_arch_cfg_64_gld.txt --max-cycles 200
+	python3 tools/trace_diff.py $(BUILD_DIR)/test_arch_cfg_64_rtl.txt $(BUILD_DIR)/test_arch_cfg_64_gld.txt
 
 test-mmu: lint
 	python3 tools/run_mmu_test.py

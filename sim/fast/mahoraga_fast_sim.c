@@ -334,6 +334,10 @@ static uint32_t read_csr(const MahoragaSim *s, uint32_t addr) {
         case 0x03: return ((uint32_t)s->rf_sink_en << 6) | (s->rf_sink_idx & 0x3Fu);
         case 0x10: return (32u << 24) | (8u << 16) | (2u << 12) | (2u << 8) | (1u << 4) | 1u;
         case 0x11: return 1u | 2u | (64u << 8) | (1u << 16);
+        case 0x4A: return (8u << 4) | (1u << 8) | (((uint32_t)s->alu_lat & 3u) << 10) | (64u << 12) | (1u << 20) | (1u << 21);
+        case 0x4B: return 2u | (2u << 4) | (1u << 8) | (1u << 12) | (1u << 13) | (4u << 16) | (1u << 24);
+        case 0x4C: return 0u;
+        case 0x4D: return 0x0070u;
         default:   return 0u;
     }
 }
