@@ -55,7 +55,12 @@ entity mahoraga_core is
     dbg_rf_wd_o : out xlen_t;
     dbg_flags_o : out flags_t;
     dbg_moves_o : out std_logic_vector(NUM_BUSES-1 downto 0);
-    fence_i_o   : out std_logic
+    fence_i_o   : out std_logic;
+    -- Optional second instruction-fetch port for Hart 1 (G_SMT_EN = true)
+    imem1_addr_o  : out xlen_t;
+    imem1_req_o   : out std_logic;
+    imem1_rdata_i : in  std_logic_vector(63 downto 0) := (others => '0');
+    imem1_rdy_i   : in  std_logic := '1'
   );
 end entity mahoraga_core;
 
@@ -155,6 +160,13 @@ architecture rtl of mahoraga_core is
   signal h1_trig_op_s  : std_logic_vector(2 downto 0) := (others => '0');
   signal h1_mul_req_s  : std_logic := '0';
   signal h1_shf_req_s  : std_logic := '0';
+  signal h1_if_val_r   : std_logic := '0';
+  signal h1_stall_s    : std_logic := '0';
+  signal h1_fmt_s      : std_logic_vector(1 downto 0) := "00";
+  signal h1_rep_s      : std_logic_vector(3 downto 0) := (others => '0');
+  signal h1_halt_s     : std_logic := '0';
+  signal h1_a_data_s   : xlen_t := (others => '0');
+  signal h1_trig_b_s   : xlen_t := (others => '0');
   signal shf_twe_eff   : std_logic := '0';
   signal mul_twe_eff   : std_logic := '0';
   signal lsu_resv_clr  : std_logic := '0';
@@ -929,15 +941,55 @@ begin
       );
   end generate gen_alu;
 
-  -- Live Hart 1 Split-Mode decode (active only when G_SMT_EN = true and smt_split_act = '1')
-  h1_a_we_s    <= '1' when (G_SMT_EN and smt_split_act = '1' and bus_active(6) = '1' and bus_dst_code(6) = 3) else '0';
-  h1_trig_we_s <= '1' when (G_SMT_EN and smt_split_act = '1' and bus_active(6) = '1' and
-                            ((bus_dst_code(6) >= 4 and bus_dst_code(6) <= 9) or bus_dst_code(6) = 13)) else '0';
-  h1_trig_op_s <= GCU_OP_SYS when (bus_dst_code(6) = 13) else
-                  std_logic_vector(to_unsigned(bus_dst_code(6) - 4, 3)) when (bus_dst_code(6) >= 4 and bus_dst_code(6) <= 9) else
-                  (others => '0');
-  h1_mul_req_s <= '1' when (G_SMT_EN and smt_split_act = '1' and bus_active(7) = '1' and bus_dst_code(7) = 6) else '0';
-  h1_shf_req_s <= '1' when (G_SMT_EN and smt_split_act = '1' and bus_active(7) = '1' and bus_dst_code(7) = 5) else '0';
+  -- Live Hart 1 IFETCH1 + Split-Mode 64-bit compact decode (G_SMT_EN = true)
+  imem1_addr_o <= smt_h1_pc when G_SMT_EN else (others => '0');
+  imem1_req_o  <= '1' when (G_SMT_EN and rst_i = '0' and smt_split_act = '1' and
+                            smt_h1_halted = '0' and imem1_rdy_i = '1') else '0';
+  h1_stall_s   <= (not imem1_rdy_i) or smt_mul_stl1 or smt_shf_stl1 or smt_bar_stall when G_SMT_EN else '1';
+
+  gen_smt_if1 : if G_SMT_EN generate
+    p_h1_val : process (clk_i)
+    begin
+      if rising_edge(clk_i) then
+        if rst_i = '1' or smt_split_act = '0' then
+          h1_if_val_r <= '0';
+        elsif h1_stall_s = '0' then
+          h1_if_val_r <= not smt_h1_halted;
+        end if;
+      end if;
+    end process p_h1_val;
+
+    -- Decode Hart 1 64-bit compact bundle from imem1_rdata_i directly onto GCU1 + shared FU requests
+    h1_fmt_s     <= imem1_rdata_i(63 downto 62);
+    h1_rep_s     <= imem1_rdata_i(59 downto 56);
+    h1_halt_s    <= imem1_rdata_i(55) when (h1_if_val_r = '1' and smt_split_act = '1') else '0';
+    h1_a_we_s    <= '1' when (smt_split_act = '1' and h1_if_val_r = '1' and
+                              ((imem1_rdata_i(33 downto 29) = "10101") or (bus_active(6) = '1' and bus_dst_code(6) = 3))) else '0';
+    h1_a_data_s  <= std_logic_vector(resize(signed(imem1_rdata_i(18 downto 0)), XLEN))
+                    when (h1_fmt_s = "00" and imem1_rdata_i(33 downto 29) = "10101") else
+                    std_logic_vector(resize(signed(imem1_rdata_i(31 downto 0)), XLEN))
+                    when (h1_fmt_s = "10" and imem1_rdata_i(36 downto 32) = "10101") else
+                    bus_data(6);
+    h1_trig_we_s <= '1' when (smt_split_act = '1' and h1_if_val_r = '1' and
+                              ((imem1_rdata_i(33 downto 29) >= "11011") or
+                               (bus_active(6) = '1' and ((bus_dst_code(6) >= 4 and bus_dst_code(6) <= 9) or bus_dst_code(6) = 13)))) else '0';
+    h1_trig_op_s <= GCU_OP_JUMP when (imem1_rdata_i(33 downto 29) = "11110") else
+                    GCU_OP_CALL when (imem1_rdata_i(33 downto 29) = "11111") else
+                    GCU_OP_CSR_RD when (imem1_rdata_i(33 downto 29) = "11011") else
+                    GCU_OP_CSR_WR when (imem1_rdata_i(33 downto 29) = "11100") else
+                    GCU_OP_SYS when (imem1_rdata_i(33 downto 29) = "11101" or bus_dst_code(6) = 13) else
+                    std_logic_vector(to_unsigned(bus_dst_code(6) - 4, 3)) when (bus_dst_code(6) >= 4 and bus_dst_code(6) <= 9) else
+                    (others => '0');
+    h1_trig_b_s  <= std_logic_vector(resize(signed(imem1_rdata_i(18 downto 0)), XLEN))
+                    when (h1_fmt_s = "00" and imem1_rdata_i(33 downto 29) >= "11011") else
+                    std_logic_vector(resize(signed(imem1_rdata_i(31 downto 0)), XLEN))
+                    when (h1_fmt_s = "10" and imem1_rdata_i(36 downto 32) >= "11011") else
+                    bus_data(6);
+    h1_mul_req_s <= '1' when (smt_split_act = '1' and h1_if_val_r = '1' and
+                              ((imem1_rdata_i(23 downto 19) = "00110") or (bus_active(7) = '1' and bus_dst_code(7) = 6))) else '0';
+    h1_shf_req_s <= '1' when (smt_split_act = '1' and h1_if_val_r = '1' and
+                              ((imem1_rdata_i(23 downto 19) = "00101") or (bus_active(7) = '1' and bus_dst_code(7) = 5))) else '0';
+  end generate gen_smt_if1;
 
   shf_twe_eff  <= (smt_shf_gnt0 or smt_shf_gnt1) when G_SMT_EN else shf_trig_we;
   mul_twe_eff  <= (smt_mul_gnt0 or smt_mul_gnt1) when G_SMT_EN else mul_trig_we;
@@ -1120,15 +1172,15 @@ begin
       hart1_boot_pc_i => gcu_hart1_pc,
       lsu0_busy_i     => lsu_stall(0),
       lsu1_busy_i     => lsu_stall(N_LSU - 1),
-      h1_stall_i      => stall_core,
-      h1_bundle_val_i => bundle_val and smt_split_act,
-      h1_repeat_i     => repeat_f,
-      h1_halt_i       => halt_f and smt_split_act,
+      h1_stall_i      => h1_stall_s,
+      h1_bundle_val_i => h1_if_val_r and smt_split_act,
+      h1_repeat_i     => h1_rep_s,
+      h1_halt_i       => h1_halt_s,
       h1_a_we_i       => h1_a_we_s,
-      h1_a_data_i     => bus_data(6),
+      h1_a_data_i     => h1_a_data_s,
       h1_trig_we_i    => h1_trig_we_s,
       h1_trig_op_i    => h1_trig_op_s,
-      h1_trig_b_i     => bus_data(6),
+      h1_trig_b_i     => h1_trig_b_s,
       h1_alu1_fwe_i   => alu_fwe(N_ALU_SWAR - 1),
       h1_alu1_fz_i    => alu_fz(N_ALU_SWAR - 1),
       h1_alu1_fc_i    => alu_fc(N_ALU_SWAR - 1),
