@@ -97,11 +97,25 @@ typedef struct {
     // GCU
     uint64_t gcu_a;
 
+    // Saved TTA transport latches for atomic async IRQ entry/exit
+    int      irq_saved_valid;
+    uint64_t saved_link_pc, saved_gcu_a, saved_csr_out;
+    uint64_t saved_alu_a[2], saved_alu_m[2], saved_alu_res[2], saved_alu_p1_val[2];
+    uint8_t  saved_alu_p1_en[2], saved_b0, saved_b1;
+    uint64_t saved_shf_a, saved_shf_res, saved_shf_p1;
+    uint8_t  saved_shf_p1_en;
+    uint64_t saved_mul_a, saved_mul_res, saved_mul_p1, saved_mul_p2;
+    uint8_t  saved_mul_p1_en, saved_mul_p2_en;
+    uint64_t saved_lsu_addr, saved_lsu_wdata, saved_lsu_rdata, saved_lsu_rsp_val;
+    uint8_t  saved_lsu_rsp_pend;
+
     // Peripherals
     uint64_t mtime, mtimecmp;
     uint32_t mtime_div, mtime_div_cnt;
     uint32_t plic_prio, plic_pending, plic_enable, plic_threshold;
     FILE    *uart_out;
+    const char *stdin_buf;
+    size_t  stdin_len, stdin_pos;
 
     // Memory
     uint8_t *ram;      // flat RAM mapped at 0x0 (for ELF64/bare-metal) or 0x80000000
@@ -196,7 +210,11 @@ static uint64_t mem_read(Sim64 *s, uint64_t va, unsigned width) {
     if (fault) { s->scause = 13; s->stval = va; return 0; }
 
     if ((addr & ~0xFFULL) == UART_BASE) {
-        if ((addr & 0xFFULL) == 5u) return 0x60ULL; // THRE | TEMT
+        uint64_t off = addr & 0xFFULL;
+        if (off == 0u && s->stdin_buf && s->stdin_pos < s->stdin_len)
+            return (uint64_t)(unsigned char)s->stdin_buf[s->stdin_pos++];
+        if (off == 5u)
+            return (s->stdin_buf && s->stdin_pos < s->stdin_len) ? 0x61ULL : 0x60ULL; // DR | THRE | TEMT
         return 0ULL;
     }
     if ((addr & ~0xFFFFULL) == CLINT_BASE) {
@@ -406,6 +424,38 @@ static int step(Sim64 *s, FILE *trace) {
         s->lsu_rsp_pend = 0;
     }
 
+    // CLINT supervisor timer interrupt injection (when SSTATUS.SIE=1 and stvec!=0)
+    if (!s->rep_act && !s->redirect_pend && s->stvec && !s->irq_saved_valid &&
+        s->mtime >= s->mtimecmp && (s->mstatus & 2ULL)) {
+        // Snapshot live TTA FU transport latches so async IRQ is 100% transparent
+        s->irq_saved_valid = 1;
+        s->saved_link_pc = s->link_pc;
+        s->saved_gcu_a = s->gcu_a;
+        s->saved_csr_out = s->csr_out;
+        memcpy(s->saved_alu_a, s->alu_a, sizeof(s->alu_a));
+        memcpy(s->saved_alu_m, s->alu_m, sizeof(s->alu_m));
+        memcpy(s->saved_alu_res, s->alu_res, sizeof(s->alu_res));
+        memcpy(s->saved_alu_p1_val, s->alu_p1_val, sizeof(s->alu_p1_val));
+        memcpy(s->saved_alu_p1_en, s->alu_p1_en, sizeof(s->alu_p1_en));
+        s->saved_b0 = s->b0; s->saved_b1 = s->b1;
+        s->saved_shf_a = s->shf_a; s->saved_shf_res = s->shf_res;
+        s->saved_shf_p1 = s->shf_p1; s->saved_shf_p1_en = s->shf_p1_en;
+        s->saved_mul_a = s->mul_a; s->saved_mul_res = s->mul_res;
+        s->saved_mul_p1 = s->mul_p1; s->saved_mul_p2 = s->mul_p2;
+        s->saved_mul_p1_en = s->mul_p1_en; s->saved_mul_p2_en = s->mul_p2_en;
+        s->saved_lsu_addr = s->lsu_addr; s->saved_lsu_wdata = s->lsu_wdata;
+        s->saved_lsu_rdata = s->lsu_rdata; s->saved_lsu_rsp_val = s->lsu_rsp_val;
+        s->saved_lsu_rsp_pend = s->lsu_rsp_pend;
+
+        s->sepc = s->pc_fetch;
+        s->scause = (1ULL << 63) | 5ULL;
+        s->stval = 0ULL;
+        s->mstatus = (s->mstatus & ~(2ULL | 32ULL | 256ULL)) | 32ULL |
+                     (((uint64_t)(s->priv & 1u)) << 8);
+        s->priv = 1u;
+        s->pc_fetch = s->stvec;
+    }
+
     // Select active bundle & PC
     uint64_t inst = 0;
     uint64_t cur_pc = s->pc_fetch;
@@ -532,15 +582,42 @@ static int step(Sim64 *s, FILE *trace) {
             uint32_t sysop = (uint32_t)(v & 7u);
             if (sysop == 0) { // ECALL
                 uint64_t cause = (s->priv == 0) ? 8 : (s->priv == 1 ? 9 : 11);
-                if (s->priv != 3 && ((s->medeleg >> cause) & 1ULL)) {
-                    s->sepc = cur_pc; s->scause = cause; s->redirect_pc = s->stvec; s->redirect_pend = 1; s->priv = 1;
+                if (s->stvec && ((s->priv != 3 && ((s->medeleg >> cause) & 1ULL)) || !s->mtvec)) {
+                    s->sepc = cur_pc; s->scause = cause;
+                    s->mstatus = (s->mstatus & ~(2ULL | 32ULL | 256ULL)) |
+                                 ((s->mstatus & 2ULL) ? 32ULL : 0ULL) |
+                                 (((uint64_t)(s->priv & 1u)) << 8);
+                    s->redirect_pc = s->stvec; s->redirect_pend = 1; s->priv = 1;
                 } else {
                     s->mepc = cur_pc; s->mcause = cause; s->redirect_pc = s->mtvec; s->redirect_pend = 1; s->priv = 3;
                 }
             } else if (sysop == 2) { // MRET
                 s->redirect_pc = s->mepc; s->redirect_pend = 1; s->priv = (uint8_t)((s->mstatus >> 11) & 3u);
             } else if (sysop == 3) { // SRET
-                s->redirect_pc = s->sepc; s->redirect_pend = 1; s->priv = (uint8_t)((s->mstatus >> 8) & 1u);
+                s->redirect_pc = s->sepc; s->redirect_pend = 1;
+                uint64_t spie = (s->mstatus >> 5) & 1ULL;
+                s->mstatus = (s->mstatus & ~2ULL) | (spie << 1) | 32ULL;
+                s->priv = (uint8_t)((s->mstatus >> 8) & 1u);
+                if (s->irq_saved_valid) {
+                    s->irq_saved_valid = 0;
+                    s->link_pc = s->saved_link_pc;
+                    s->gcu_a = s->saved_gcu_a;
+                    s->csr_out = s->saved_csr_out;
+                    memcpy(s->alu_a, s->saved_alu_a, sizeof(s->alu_a));
+                    memcpy(s->alu_m, s->saved_alu_m, sizeof(s->alu_m));
+                    memcpy(s->alu_res, s->saved_alu_res, sizeof(s->alu_res));
+                    memcpy(s->alu_p1_val, s->saved_alu_p1_val, sizeof(s->alu_p1_val));
+                    memcpy(s->alu_p1_en, s->saved_alu_p1_en, sizeof(s->alu_p1_en));
+                    s->b0 = s->saved_b0; s->b1 = s->saved_b1;
+                    s->shf_a = s->saved_shf_a; s->shf_res = s->saved_shf_res;
+                    s->shf_p1 = s->saved_shf_p1; s->shf_p1_en = s->saved_shf_p1_en;
+                    s->mul_a = s->saved_mul_a; s->mul_res = s->saved_mul_res;
+                    s->mul_p1 = s->saved_mul_p1; s->mul_p2 = s->saved_mul_p2;
+                    s->mul_p1_en = s->saved_mul_p1_en; s->mul_p2_en = s->saved_mul_p2_en;
+                    s->lsu_addr = s->saved_lsu_addr; s->lsu_wdata = s->saved_lsu_wdata;
+                    s->lsu_rdata = s->saved_lsu_rdata; s->lsu_rsp_val = s->saved_lsu_rsp_val;
+                    s->lsu_rsp_pend = s->saved_lsu_rsp_pend;
+                }
             }
         } else if (d == 30) { // JUMP
             s->redirect_pc = v; s->redirect_pend = 1;
@@ -726,6 +803,7 @@ static int load_hex(Sim64 *s, const char *path) {
 int main(int argc, char **argv) {
     const char *path = NULL;
     const char *trace_path = NULL;
+    const char *stdin_str = NULL;
     int is_hex = 0;
     uint64_t max_cycles = 1000000ULL;
     uint32_t mtime_div = 1u;
@@ -735,6 +813,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--max-cycles") && i + 1 < argc) max_cycles = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--mtime-div") && i + 1 < argc) mtime_div = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--trace") && i + 1 < argc) trace_path = argv[++i];
+        else if (!strcmp(argv[i], "--stdin") && i + 1 < argc) stdin_str = argv[++i];
+        else if (!strcmp(argv[i], "--elf") && i + 1 < argc) path = argv[++i];
         else path = argv[i];
     }
     if (!path) {
@@ -749,6 +829,10 @@ int main(int argc, char **argv) {
     s->mtimecmp = ~0ULL;
     s->mtime_div = mtime_div ? mtime_div : 1u;
     s->uart_out = stdout;
+    if (stdin_str) {
+        s->stdin_buf = stdin_str;
+        s->stdin_len = strlen(stdin_str);
+    }
 
     int rc = is_hex ? load_hex(s, path) : load_elf64(s, path);
     if (rc != 0) return 1;
@@ -760,9 +844,10 @@ int main(int argc, char **argv) {
         if (!step(s, trace)) break;
     }
     if (trace) fclose(trace);
-    fprintf(stderr, "[mahoraga64_fast_sim] %s after %llu cycles (halted=%d, r10=0x%016llx)\n",
+    fprintf(stderr, "[mahoraga64_fast_sim] %s after %llu cycles (halted=%d, r10=0x%016llx, pc=0x%016llx, ra=0x%016llx)\n",
             s->halted ? "HALTED" : "TIMEOUT", (unsigned long long)cyc, s->halted,
-            (unsigned long long)s->rf[10]);
+            (unsigned long long)s->rf[10], (unsigned long long)s->pc_exec,
+            (unsigned long long)s->rf[1]);
     free(s->imem);
     free(s->ram);
     free(s);
