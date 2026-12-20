@@ -79,19 +79,20 @@ architecture rtl of mahoraga_core is
   signal rf_ind_we    : std_logic;
   signal rf_ind_wdata : xlen_t;
 
-  -- Decoded Per-Bus Moves
-  type dst_code_arr_t is array (0 to NUM_BUSES-1) of natural range 0 to 31;
-  type src_sock_arr_t is array (0 to NUM_BUSES-1) of src_socket_t;
-  type grd_arr_t      is array (0 to NUM_BUSES-1) of guard_t;
+  -- Decoded Per-Bus Moves (sized 0..7 internally for static bounds safety on narrow configs)
+  type dst_code_arr_t is array (0 to 7) of natural range 0 to 31;
+  type src_sock_arr_t is array (0 to 7) of src_socket_t;
+  type grd_arr_t      is array (0 to 7) of guard_t;
 
-  signal bus_guard    : grd_arr_t;
-  signal bus_src_sock : src_sock_arr_t;
-  signal bus_dst_code : dst_code_arr_t;
-  signal bus_active   : std_logic_vector(NUM_BUSES-1 downto 0);
-  signal bus_data     : xlen_arr_t(0 to NUM_BUSES-1);
+  signal bus_guard    : grd_arr_t := (others => GRD_ALWAYS);
+  signal bus_src_sock : src_sock_arr_t := (others => SRC_NONE);
+  signal bus_dst_code : dst_code_arr_t := (others => 0);
+  signal bus_active   : std_logic_vector(7 downto 0) := (others => '0');
+  signal bus_data     : xlen_arr_t(0 to 7) := (others => (others => '0'));
 
   -- FU Result & Control Signals
   signal alu_res      : xlen_arr_t(0 to N_ALU_SWAR-1) := (others => (others => '0'));
+  signal alu_res_pad  : xlen_arr_t(0 to 1) := (others => (others => '0'));
   signal alu_fwe      : std_logic_vector(0 to N_ALU_SWAR-1) := (others => '0');
   signal alu_fz       : std_logic_vector(0 to N_ALU_SWAR-1) := (others => '0');
   signal alu_fc       : std_logic_vector(0 to N_ALU_SWAR-1) := (others => '0');
@@ -101,6 +102,7 @@ architecture rtl of mahoraga_core is
   signal shift_res    : xlen_t := (others => '0');
   signal mul_res      : xlen_t := (others => '0');
   signal lsu_rdata    : xlen_arr_t(0 to N_LSU-1) := (others => (others => '0'));
+  signal lsu_rdata_pad : xlen_arr_t(0 to 1) := (others => (others => '0'));
   signal lsu_stall    : std_logic_vector(0 to N_LSU-1) := (others => '0');
   signal lsu_err      : std_logic_vector(0 to N_LSU-1) := (others => '0');
 
@@ -192,9 +194,16 @@ begin
     report "mahoraga_core: G_MMU_EN=true requires G_PRIV_EN=true"
     severity failure;
 
-  stall_ext   <= '1' when (lsu_stall(0) = '1' or (N_LSU > 1 and lsu_stall(1) = '1') or imem_rsp_i.ready = '0') else '0';
+  stall_ext   <= '1' when (or lsu_stall) = '1' or imem_rsp_i.ready = '0' else '0';
   stall_core  <= (stall_ext or mmu_stall) when G_MMU_EN else stall_ext;
-  any_mem_err <= imem_rsp_i.err or lsu_err(0) or lsu_err(1);
+  any_mem_err <= imem_rsp_i.err or (or lsu_err);
+
+  gen_alu_pad : for i in 0 to N_ALU_SWAR-1 generate
+    alu_res_pad(i) <= alu_res(i);
+  end generate gen_alu_pad;
+  gen_lsu_pad : for i in 0 to N_LSU-1 generate
+    lsu_rdata_pad(i) <= lsu_rdata(i);
+  end generate gen_lsu_pad;
 
   virt_imem_req.en   <= '1' when (rst_i = '0' and gcu_halted = '0' and stall_ext = '0') else '0';
   virt_imem_req.addr <= gcu_pc_fetch;
@@ -244,7 +253,7 @@ begin
   dbg_rf_wa_o <= rfw_eff_addr(0);
   dbg_rf_wd_o <= rfw_data(0);
   dbg_flags_o <= gcu_flags;
-  dbg_moves_o <= bus_active;
+  dbg_moves_o <= bus_active(NUM_BUSES-1 downto 0);
 
   -- Fetch valid & REPEAT instruction hold register
   process (clk_i)
@@ -300,7 +309,7 @@ begin
   process (active_inst, fmt_f)
     procedure clear_slots is
     begin
-      for b in 0 to NUM_BUSES-1 loop
+      for b in 0 to 7 loop
         bus_guard(b)    <= GRD_ALWAYS;
         bus_src_sock(b) <= SRC_NONE;
         bus_dst_code(b) <= 0;
@@ -414,7 +423,7 @@ begin
   -- ---------------------------------------------------------------------------
   gen_bus_src : for b in 0 to NUM_BUSES-1 generate
     process (bundle_val, bus_guard(b), bus_src_sock(b), bus_dst_code(b), gcu_flags,
-             imm_val, rfr_data, alu_res, shift_res, mul_res, lsu_rdata, gcu_pc_exec, gcu_csr)
+             imm_val, rfr_data, alu_res_pad, shift_res, mul_res, lsu_rdata_pad, gcu_pc_exec, gcu_csr)
     begin
       if G_BUS_SRC_MASK(b) = '1' and G_BUS_DST_MASK(b) = '1' and
          bundle_val = '1' and bus_src_sock(b) /= SRC_NONE and bus_dst_code(b) /= 0 and
@@ -430,14 +439,12 @@ begin
         when SRC_RFR1       => bus_data(b) <= rfr_data(1);
         when SRC_RFR2       => bus_data(b) <= rfr_data(2);
         when SRC_RFR3       => bus_data(b) <= rfr_data(3);
-        when SRC_ALU0_RES   => bus_data(b) <= alu_res(0);
-        when SRC_ALU1_RES   =>
-          if N_ALU_SWAR > 1 then bus_data(b) <= alu_res(1); else bus_data(b) <= (others => '0'); end if;
+        when SRC_ALU0_RES   => bus_data(b) <= alu_res_pad(0);
+        when SRC_ALU1_RES   => bus_data(b) <= alu_res_pad(1);
         when SRC_SHIFT0_RES => bus_data(b) <= shift_res;
         when SRC_MUL0_RES   => bus_data(b) <= mul_res;
-        when SRC_LSU0_RDATA => bus_data(b) <= lsu_rdata(0);
-        when SRC_LSU1_RDATA =>
-          if N_LSU > 1 then bus_data(b) <= lsu_rdata(1); else bus_data(b) <= (others => '0'); end if;
+        when SRC_LSU0_RDATA => bus_data(b) <= lsu_rdata_pad(0);
+        when SRC_LSU1_RDATA => bus_data(b) <= lsu_rdata_pad(1);
         when SRC_GCU0_PC    => bus_data(b) <= gcu_pc_exec;
         when SRC_GCU0_CSR   => bus_data(b) <= gcu_csr;
         when SRC_B0         => bus_data(b) <= (0 => gcu_flags.b0, others => '0');
@@ -446,6 +453,11 @@ begin
       end case;
     end process;
   end generate gen_bus_src;
+
+  gen_bus_unused : for b in NUM_BUSES to 7 generate
+    bus_active(b) <= '0';
+    bus_data(b)   <= (others => '0');
+  end generate gen_bus_unused;
 
   -- ---------------------------------------------------------------------------
   -- Destination Socket Routing (Per-Bus Local DST Maps)
@@ -654,7 +666,7 @@ begin
   -- Submodule Instantiations (Zero Hardware when Disabled via Generate)
   -- ---------------------------------------------------------------------------
   rfw_we_eff  <= rfw_we when (not G_PRIV_EN or gcu_trap_sq = '0') else (others => '0');
-  lsu_twe_eff <= lsu_trig_we when (not G_PRIV_EN or gcu_trap_sq = '0') else (others => '0');
+  lsu_twe_eff <= lsu_trig_we(0 to N_LSU-1) when (not G_PRIV_EN or gcu_trap_sq = '0') else (others => '0');
 
   u_rf : entity work.rf_shared
     generic map (

@@ -50,17 +50,18 @@ test: lint
 	done
 
 test-generics: lint
-	@echo "=== [1/6] Default generics (XLEN=32, DIV=true, IND=true, NIBBLE=false) ==="
 	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min
-	@echo "=== [2/6] G_FU_DIV_EN=false ==="
-	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) -gG_FU_DIV_EN=false mahoraga_top_min
-	@echo "=== [3/6] G_RF_INDIRECT_EN=false ==="
-	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) -gG_RF_INDIRECT_EN=false mahoraga_top_min
-	@echo "=== [4/6] G_SWAR_NIBBLE_EN=true ==="
-	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) -gG_SWAR_NIBBLE_EN=true mahoraga_top_min
-	@echo "=== [5/6] INT_IMEM_EN=false, INT_DMEM_EN=false ==="
-	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) -gINT_IMEM_EN=false -gINT_DMEM_EN=false mahoraga_top_min
-	@echo "=== [6/7] XLEN=64 ==="
+	@echo "=== [1/9] Default generics (XLEN=32, DIV=true, IND=true, NIBBLE=false) ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min --stop-time=1ns
+	@echo "=== [2/9] G_FU_DIV_EN=false ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_FU_DIV_EN=false --stop-time=1ns
+	@echo "=== [3/9] G_RF_INDIRECT_EN=false ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_RF_INDIRECT_EN=false --stop-time=1ns
+	@echo "=== [4/9] G_SWAR_NIBBLE_EN=true ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_SWAR_NIBBLE_EN=true --stop-time=1ns
+	@echo "=== [5/9] INT_IMEM_EN=false, INT_DMEM_EN=false ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gINT_IMEM_EN=false -gINT_DMEM_EN=false --stop-time=1ns
+	@echo "=== [6/9] XLEN=64 ==="
 	mkdir -p $(BUILD_DIR)/gen64
 	sed 's/constant XLEN[[:space:]]*:[[:space:]]*natural[[:space:]]*:=[[:space:]]*32;/constant XLEN : natural := 64;/' rtl/core/mahoraga_pkg.vhd > $(BUILD_DIR)/gen64/mahoraga_pkg.vhd
 	$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 $(BUILD_DIR)/gen64/mahoraga_pkg.vhd
@@ -68,12 +69,13 @@ test-generics: lint
 		$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 $$f || exit 1; \
 	done
 	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 mahoraga_top_min
-	@echo "=== [7/8] G_ALU_LATENCY=1 ==="
-	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) -gG_ALU_LATENCY=1 mahoraga_top_min
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 mahoraga_top_min --stop-time=1ns
+	@echo "=== [7/9] G_ALU_LATENCY=1 ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_ALU_LATENCY=1 --stop-time=1ns
 	@echo "=== [8/9] G_PRIV_EN=true ==="
-	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) -gG_PRIV_EN=true mahoraga_top_min
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_PRIV_EN=true --stop-time=1ns
 	@echo "=== [9/9] G_PRIV_EN=true, G_MMU_EN=true ==="
-	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) -gG_PRIV_EN=true -gG_MMU_EN=true mahoraga_top_min
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_PRIV_EN=true -gG_MMU_EN=true --stop-time=1ns
 	@echo "=== ALL 9 GENERIC CONFIGURATIONS COMPILED & ELABORATED CLEANLY ==="
 
 test-priv: lint

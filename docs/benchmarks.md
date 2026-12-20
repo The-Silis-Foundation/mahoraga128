@@ -228,7 +228,8 @@ All 7 evaluated configurations hit exact golden checksums (`0x1D23AD72`, `0xDEA6
 
 | Core (LUTs / $f_{\text{max}}$) | `proto_can_codec` (cyc / µs / ADP) | `proto_manchester_hdlc` (cyc / µs / ADP) | `proto_quad_wire_uart_spi` (cyc / µs / ADP) | `emu_rv32i_guest` (cyc / µs / ADP) | `CPI_emu` |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`Mahoraga v0.5.1` Native `.s`** (`8,012` / `102.50 MHz`) | 122,729 / 1,197.36 / 9.59M | 33,375 / 325.61 / 2.61M | **3,696** / **36.06** / 0.29M | **62,881** / **613.47** / 4.91M | **34.27** |
+| **`Mahoraga v0.5.1` Native `.s`** (`8,012` / `102.50 MHz`) | 122,729 / 1,197.36 / 9.59M | 33,375 / 325.61 / 2.61M | **3,696** / **36.06** / 0.29M | 62,881 / 613.47 / 4.91M | 34.27 |
+| **`Mahoraga v0.6` Cached `.s`** (`8,297` / `54.17 MHz`, `G_ALU_LATENCY=1`) | — | — | — | **29,746** / **549.12** / **4.56M** | **16.21** |
 | **`Mahoraga v0.5.1` Plain C `-O3`** | **89,589** / 874.04 / 7.00M | 59,259 / 578.14 / 4.63M | 14,976 / 146.11 / 1.17M | *halted `0xBCA35535`* | — |
 | **`Mahoraga v0.5.1` C + Intr `-O3`** | **89,589** / 874.04 / 7.00M | *halted `0xB6778D3B`* | 11,792 / 115.04 / 0.92M | — | — |
 | **`PicoRV32`** (`1,402` / `142.90 MHz`) | 172,456 / 1,206.83 / **1.69M** | 98,459 / 689.01 / **0.97M** | 17,507 / 122.51 / **0.17M** | 375,342 / 2,626.61 / **3.68M** | 204.55 |
@@ -238,7 +239,7 @@ All 7 evaluated configurations hit exact golden checksums (`0x1D23AD72`, `0xDEA6
 | **`CV32A6`** (`18,878` / `38.22 MHz`, warm/cold) | 44,468 (45,278) / 1,163.47 / 21.96M | 26,989 (27,602) / 706.15 / 13.33M | 4,384 (4,911) / 114.70 / 2.17M | 106,269 (106,881) / 2,780.46 / 52.49M | 57.91 |
 | **`NaxRiscv OoO`** (`13,002` / `99.77 MHz`, warm/cold) | **31,133** (35,545) / **312.05** / 4.06M | **19,065** (21,430) / **191.09** / 2.48M | **2,358** (2,598) / **23.63** / 0.31M | 67,081 (68,861) / 672.36 / 8.74M | 36.56 |
 
-- **Emulation Highlight:** Using `PEXT` bitfield extraction, `RF_INDIRECT_EN` (mapping guest `x0..x31` directly onto hardware `RF_A[0..31]`), and `GCU.TBL_JUMP` for both opcode and `funct3` dispatch, `Mahoraga v0.5.1` (`adapt_rv32i_emu.s`) achieves **`CPI_emu = 34.27`** (`62,881` cyc / `613.47 µs` @ `102.50 MHz`) — **beating `NaxRiscv OoO` (`36.56` / `672.36 µs`), `CV32A6` (`57.91` / `2,780.46 µs`), `VexRiscv` (`68.26` / `1,083.15 µs`), `PicoRV32` (`204.55`), `NEORV32` (`247.00`), and `GEMMrv32` (`247.00`) in BOTH `CPI_emu` and wall-clock µs, and beating `NaxRiscv OoO` (`8.74M` vs. `4.91M`) in ADP!**
+- **Emulation Highlight:** Using `PEXT` bitfield extraction, `RF_INDIRECT_EN` (mapping guest `x0..x31` directly onto hardware `RF_A[0..31]`), and `GCU.TBL_JUMP` for both opcode and `funct3` dispatch, `Mahoraga v0.5.1` (`adapt_rv32i_emu.s`) achieves **`CPI_emu = 34.27`** (`62,881` cyc / `613.47 µs` @ `102.50 MHz`). Upgrading to the direct-threaded **decoded-block cache** (`sw/benchmarks/adapt_rv32ima_cached.s`, `G_ALU_LATENCY=1`, `LSU0+LSU1` parallel slot prefetch, RV32IMA+Zicsr hooks) cuts host cycles **`2.11×`** to **`29,746` cyc (`CPI_emu = 16.21`, `dmem[0] = 0xFB03B709`)** — **`549.12 µs` / `4.56M` ADP** @ `54.17 MHz` (`tierC` OOC), passing 100% GHDL (`--std=08 -frelaxed`) lockstep and `G_STALL_STRESS=true` (`62,635` cyc, `25,521 VAL=1` bundles identical) — **beating `NaxRiscv OoO` (`36.56` / `672.36 µs` / `8.74M` ADP), `CV32A6` (`57.91`), `VexRiscv` (`68.26`), `PicoRV32` (`204.55`), `NEORV32` (`247.00`), and `GEMMrv32` (`247.00`).**
 
 ### 10.3 Live Nexys A7-100T Adaptation Silicon Verification (`xc7a100tcsg324-1` @ **50.00 MHz**, **12/12 PASS**)
 
@@ -313,16 +314,22 @@ Generated end-to-end via `sw/compiler/mahoraga_cc.py` (`--archfile` + direct CLI
 
 ### 12.2 Artix-7 (`xc7a100tcsg324-1`) PPA & Area-Delay Product Summary
 
-| Core | Slice LUTs | Slice FFs | `DSP48E1` | BRAM | Achieved $f_{\text{max}}$ | Notes |
-| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **`PicoRV32`** | 1,402 | 778 | 4 | 0 | 142.90 MHz | Vivado 2024.2 OOC |
-| **`NEORV32_CPU`** | 1,515 | 894 | 4 | 1 | 109.17 MHz | Vivado 2024.2 OOC |
-| **`GEMMrv32`** | 1,670 | 1,193 | 4 | 1 | 114.12 MHz | Vivado 2024.2 OOC (`IO_CFS_EN=true`) |
-| **`VexRiscv GenFull`** | 1,859 | 1,496 | 4 | 5.5 | 115.64 MHz | Vivado 2024.1 OOC (incl. SV32 + 4KB I$/D$) |
-| **`CV32A6`** | 18,878 | 9,461 | 4 | 40 | 38.22 MHz | Vivado 2024.1 OOC (incl. SV32 + 16/32KB I$/D$) |
-| **`NaxRiscv OoO`** | 13,002 | 7,995 | 4 | 24 | 99.77 MHz | Vivado 2024.1 OOC (incl. SV32 + I$/D$ + OoO) |
-| **`Mahoraga` Tier A (`4B/1ALU/0MUL`)** | *Pending OOC* | *Pending OOC* | *0* | *0* | *Pending OOC* | Pending Vivado OOC (remote build host offline) |
-| **`Mahoraga` Tier B (`4B/1ALU/1MUL`)** | *Pending OOC* | *Pending OOC* | *4* | *0* | *Pending OOC* | Pending Vivado OOC (remote build host offline) |
-| **`Mahoraga` Tier C (`8B/2ALU/1MUL`)** | 8,012 | 1,554 | 4 | 0 | 102.50 MHz | Vivado 2024.1 OOC (**pre-stall-fix `v0.5.1`**) |
+| Core | Slice LUTs | Slice FFs | `DSP48E1` | BRAM | Achieved $f_{\text{max}}$ (WNS) | Power (Tot / Dyn) | Notes |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`PicoRV32`** | 1,402 | 778 | 4 | 0 | 142.90 MHz (`+0.050 ns`) | 0.118 W / 0.034 W | Vivado 2024.2 OOC |
+| **`NEORV32_CPU`** | 1,515 | 894 | 4 | 1 | 109.17 MHz (`+0.050 ns`) | 0.121 W / 0.037 W | Vivado 2024.2 OOC |
+| **`GEMMrv32`** | 1,670 | 1,193 | 4 | 1 | 114.12 MHz (`+0.050 ns`) | 0.109 W / 0.025 W | Vivado 2024.2 OOC (`IO_CFS_EN=true`) |
+| **`VexRiscv GenFull`** | 1,859 | 1,496 | 4 | 5.5 | 115.64 MHz | — | Vivado 2024.1 OOC (incl. SV32 + 4KB I$/D$) |
+| **`CV32A6`** | 18,878 | 9,461 | 4 | 40 | 38.22 MHz | — | Vivado 2024.1 OOC (incl. SV32 + 16/32KB I$/D$) |
+| **`NaxRiscv OoO`** | 13,002 | 7,995 | 4 | 24 | 99.77 MHz | — | Vivado 2024.1 OOC (incl. SV32 + I$/D$ + OoO) |
+| **`Mahoraga` Tier A (`4B/1ALU/1LSU/0MUL`, `Lat=1`)** | **4,450** | 495 | **0** | 0 | **65.17 MHz** (`+0.041 ns`) | 0.090 W / 0.006 W | Vivado 2024.1 OOC (`PRIV=false, MMU=false`) |
+| **`Mahoraga` Tier B (`4B/1ALU/1LSU/1MUL`, `Lat=1`)** | **5,304** | 915 | 4 | 0 | **65.24 MHz** (`+0.056 ns`) | 0.092 W / 0.009 W | Vivado 2024.1 OOC (`PRIV=false, MMU=false`) |
+| **`Mahoraga` Tier B Linux (`Lat=1`, `PRIV+MMU`)* | **5,308** | 954 | 4 | 0 | **63.02 MHz** (`+0.294 ns`) | 0.091 W / 0.007 W | Vivado 2024.1 OOC (`TLB=16`, *`BUS6` trimmed) |
+| **`Mahoraga` Tier B Linux (`Lat=2`, `PRIV+MMU`)* | **5,020** | 991 | 4 | 0 | **110.79 MHz** (`+0.169 ns`) | 0.094 W / 0.010 W | Vivado 2024.1 OOC (`TLB=16`, *`BUS6` trimmed) |
+| **`Mahoraga` Tier C (`8B/2ALU/2LSU/1MUL`, `Lat=1`)** | **8,297** | 1,511 | 4 | 0 | **54.17 MHz** (`+0.473 ns`) | 0.096 W / 0.012 W | Vivado 2024.1 OOC (`PRIV=false, MMU=false`) |
+| **`Mahoraga` Tier C Linux (`Lat=1`, `PRIV+MMU`)** | **10,651** | 3,021 | 4 | 0 | **44.95 MHz** (`-2.248 ns`) | 0.100 W / 0.016 W | Vivado 2024.1 OOC (`TLB=16`, full Sv32 active) |
+| *`Mahoraga v0.5.1` Tier C (`Lat=2`, pre-stall-fix)* | *8,012* | *1,554* | *4* | *0* | *102.50 MHz (`+0.120 ns`)* | *—* | *Vivado 2024.1 OOC (pre-`v0.6` baseline)* |
 
+> *\*`NUM_BUSES=4` omits `BUS6` (`GCU0.TRIG_SYS` / CSR write path), allowing Vivado to constant-propagate `satp.MODE=0` and trim the unreachable TLB walk logic in `tierB_linux*`. On `tierC_linux` (`NUM_BUSES=8`, `BUS6` active), all 16 TLB entries and the Sv32 walker remain live (`+2,354` LUTs, `+1,510` FFs over `tierC`). On Artix-7 silicon, `G_ALU_LATENCY=2` achieves **1.76× higher $f_{\text{max}}$** (`110.79 MHz` vs. `63.02 MHz` on Tier B) and fewer LUTs (`5,020` vs. `5,308`).*
+>
 > *Geomean cycle ratios are computed strictly over passing workloads for each tier (`6/9` Tier A, `7/9` Tier B, `9/9` Tier C); `baseline_cycles / mahoraga_cycles > 1.00×` indicates fewer cycles on Mahoraga.*
