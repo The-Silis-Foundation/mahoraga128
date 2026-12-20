@@ -56,6 +56,7 @@ BUS_DST_MAP: List[Dict[str, int]] = [
         "ALU1.A": 19, "LSU0.ADDR": 20, "GCU0.A": 21,
         "RFW1": 22, "B0": 23, "B1": 24,
         "ALU0.TRIG_CMP_GTU": 25, "ALU0.TRIG_CMP_GTS": 26,
+        "GCU0.TRIG_CSR_RD": 27, "GCU0.TRIG_CSR_WR": 28, "GCU0.TRIG_SYS": 29,
     },
     # BUS1 (5b)
     {
@@ -302,7 +303,8 @@ def assemble_lines(lines: List[str]) -> List[int]:
                     port_to_key = {p: k for k, p in key_to_port.items()}
                     return dict(used_bus), port_to_key
                 g, is_rf, s_val, d_sock = resolved_moves[m_idx]
-                for b in avail_buses:
+                bus_order = sorted(avail_buses, key=lambda bb: 0 if (bb == 6 and d_sock.startswith("GCU0.TRIG_")) else 1)
+                for b in bus_order:
                     if b in used_bus or d_sock not in BUS_DST_MAP[b]:
                         continue
                     if not is_rf:

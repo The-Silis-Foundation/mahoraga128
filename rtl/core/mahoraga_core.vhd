@@ -530,6 +530,18 @@ begin
           alu_trig_we(0) <= '1'; alu_trig_op(0) <= ALU_OP_CMP_GTU; alu_trig_b(0) <= bus_data(0);
         when 26 =>
           alu_trig_we(0) <= '1'; alu_trig_op(0) <= ALU_OP_CMP_GTS; alu_trig_b(0) <= bus_data(0);
+        when 27 =>
+          if NUM_BUSES < 7 then
+            gcu_trig_we <= '1'; gcu_trig_op <= GCU_OP_CSR_RD; gcu_trig_b <= bus_data(0);
+          end if;
+        when 28 =>
+          if NUM_BUSES < 7 then
+            gcu_trig_we <= '1'; gcu_trig_op <= GCU_OP_CSR_WR; gcu_trig_b <= bus_data(0);
+          end if;
+        when 29 =>
+          if NUM_BUSES < 7 and G_PRIV_EN then
+            gcu_trig_we <= '1'; gcu_trig_op <= GCU_OP_SYS; gcu_trig_b <= bus_data(0);
+          end if;
         when others => null;
       end case;
     end if;

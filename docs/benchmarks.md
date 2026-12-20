@@ -324,12 +324,21 @@ Generated end-to-end via `sw/compiler/mahoraga_cc.py` (`--archfile` + direct CLI
 | **`NaxRiscv OoO`** | 13,002 | 7,995 | 4 | 24 | 99.77 MHz | — | Vivado 2024.1 OOC (incl. SV32 + I$/D$ + OoO) |
 | **`Mahoraga` Tier A (`4B/1ALU/1LSU/0MUL`, `Lat=1`)** | **4,450** | 495 | **0** | 0 | **65.17 MHz** (`+0.041 ns`) | 0.090 W / 0.006 W | Vivado 2024.1 OOC (`PRIV=false, MMU=false`) |
 | **`Mahoraga` Tier B (`4B/1ALU/1LSU/1MUL`, `Lat=1`)** | **5,304** | 915 | 4 | 0 | **65.24 MHz** (`+0.056 ns`) | 0.092 W / 0.009 W | Vivado 2024.1 OOC (`PRIV=false, MMU=false`) |
-| **`Mahoraga` Tier B Linux (`Lat=1`, `PRIV+MMU`)* | **5,308** | 954 | 4 | 0 | **63.02 MHz** (`+0.294 ns`) | 0.091 W / 0.007 W | Vivado 2024.1 OOC (`TLB=16`, *`BUS6` trimmed) |
-| **`Mahoraga` Tier B Linux (`Lat=2`, `PRIV+MMU`)* | **5,020** | 991 | 4 | 0 | **110.79 MHz** (`+0.169 ns`) | 0.094 W / 0.010 W | Vivado 2024.1 OOC (`TLB=16`, *`BUS6` trimmed) |
+| **`Mahoraga` Tier B Linux (`Lat=1`, `PRIV+MMU`)* | *5,308* | *954* | 4 | 0 | *63.02 MHz (`+0.294 ns`)* | *0.091 W / 0.007 W* | *Pre-`BUS0` fix (`BUS6` trimmed)* |
+| **`Mahoraga` Tier B Linux (`Lat=2`, `PRIV+MMU`)** | **6,423** | **2,500** | 4 | 0 | **65.61 MHz** (`+0.143 ns`) | 0.092 W / 0.008 W | Vivado 2024.1 OOC (`TLB=16`, **`mmu_sv32` live: `593` LUT / `950` FF**) |
 | **`Mahoraga` Tier C (`8B/2ALU/2LSU/1MUL`, `Lat=1`)** | **8,297** | 1,511 | 4 | 0 | **54.17 MHz** (`+0.473 ns`) | 0.096 W / 0.012 W | Vivado 2024.1 OOC (`PRIV=false, MMU=false`) |
 | **`Mahoraga` Tier C Linux (`Lat=1`, `PRIV+MMU`)** | **10,651** | 3,021 | 4 | 0 | **44.95 MHz** (`-2.248 ns`) | 0.100 W / 0.016 W | Vivado 2024.1 OOC (`TLB=16`, full Sv32 active) |
 | *`Mahoraga v0.5.1` Tier C (`Lat=2`, pre-stall-fix)* | *8,012* | *1,554* | *4* | *0* | *102.50 MHz (`+0.120 ns`)* | *—* | *Vivado 2024.1 OOC (pre-`v0.6` baseline)* |
 
-> *\*`NUM_BUSES=4` omits `BUS6` (`GCU0.TRIG_SYS` / CSR write path), allowing Vivado to constant-propagate `satp.MODE=0` and trim the unreachable TLB walk logic in `tierB_linux*`. On `tierC_linux` (`NUM_BUSES=8`, `BUS6` active), all 16 TLB entries and the Sv32 walker remain live (`+2,354` LUTs, `+1,510` FFs over `tierC`). On Artix-7 silicon, `G_ALU_LATENCY=2` achieves **1.76× higher $f_{\text{max}}$** (`110.79 MHz` vs. `63.02 MHz` on Tier B) and fewer LUTs (`5,020` vs. `5,308`).*
+> *\*`NUM_BUSES=4` originally omitted `BUS6` (`GCU0.TRIG_SYS` / CSR write path). Mapping `GCU0.TRIG_CSR_RD`/`CSR_WR`/`SYS` onto `BUS0` codes `27..29` when `NUM_BUSES < 7` keeps `mmu_sv32` live on 4-bus cores (`tierB_linux_lat2`: `6,423` LUTs / `2,500` FFs / **`65.61 MHz`**, `gen_mmu.u_mmu = 593 LUT / 950 FF`, critical path `tlb_reg[3]/vpn[4]/C → sepc_reg[22]/CE` @ `14.750 ns`).*
 >
 > *Geomean cycle ratios are computed strictly over passing workloads for each tier (`6/9` Tier A, `7/9` Tier B, `9/9` Tier C); `baseline_cycles / mahoraga_cycles > 1.00×` indicates fewer cycles on Mahoraga.*
+
+### 12.3 Live FPGA Silicon Bring-Up (Digilent Nexys A7-100T, `xc7a100tcsg324-1` @ **50.00 MHz**)
+
+Built directly from the vendor-independent wrapper `rtl/soc/mahoraga_nexys_a7.vhd` + `constraints/nexys_a7_100t.xdc` (behavioral divide-by-2 `100 MHz → 50 MHz`, `IMEM_ADDR_W=10`, `DMEM_ADDR_W=12`, 16 status LEDs, `115200-8N1` UART TX streaming `SUM=XXXXXXXX CYC=YYYYYYYY` on halt) and programmed over JTAG via Vivado 2024.1 Hardware Manager:
+
+| Silicon Run | Configuration | Slice LUTs (Logic / LUTRAM) | FFs | BRAM | Timing WNS @ 50 MHz | Live UART Capture | GHDL Lockstep Match |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- | :---: |
+| **`test_mmu_sv32`** | `8B`, `Lat=2`, `PRIV=true`, `MMU=true`, `TLB=16` | **8,847** (`8,759` / `88`) | 2,834 | 6 | **`+0.351 ns`** | `SUM=B0070005 CYC=000000C6` | **PASS (`198 / 198` cyc, 1:1)** |
+| **`adapt_rv32ima_cached`** | `8B`, `Lat=1`, `PRIV=false`, `MMU=false` | **7,974** (`7,886` / `88`) | 1,535 | 7 | **`+0.210 ns`** | `SUM=FB03B709 CYC=00007432` | **PASS (`29,746 / 29,746` cyc, `16.21 HCPI`, 1:1)** |
