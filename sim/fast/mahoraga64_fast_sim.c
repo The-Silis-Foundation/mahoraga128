@@ -97,17 +97,19 @@ typedef struct {
     // GCU
     uint64_t gcu_a;
 
-    // Saved TTA transport latches for atomic async IRQ entry/exit
-    int      irq_saved_valid;
-    uint64_t saved_link_pc, saved_gcu_a, saved_csr_out;
-    uint64_t saved_alu_a[2], saved_alu_m[2], saved_alu_res[2], saved_alu_p1_val[2];
-    uint8_t  saved_alu_p1_en[2], saved_b0, saved_b1;
-    uint64_t saved_shf_a, saved_shf_res, saved_shf_p1;
-    uint8_t  saved_shf_p1_en;
-    uint64_t saved_mul_a, saved_mul_res, saved_mul_p1, saved_mul_p2;
-    uint8_t  saved_mul_p1_en, saved_mul_p2_en;
-    uint64_t saved_lsu_addr, saved_lsu_wdata, saved_lsu_rdata, saved_lsu_rsp_val;
-    uint8_t  saved_lsu_rsp_pend;
+    // Saved TTA transport latches for atomic trap/IRQ entry/exit (nestable stack)
+    int      irq_saved_sp;
+    struct {
+        uint64_t link_pc, gcu_a, csr_out;
+        uint64_t alu_a[2], alu_m[2], alu_res[2], alu_p1_val[2];
+        uint8_t  alu_p1_en[2], b0, b1;
+        uint64_t shf_a, shf_res, shf_p1;
+        uint8_t  shf_p1_en;
+        uint64_t mul_a, mul_res, mul_p1, mul_p2;
+        uint8_t  mul_p1_en, mul_p2_en;
+        uint64_t lsu_addr, lsu_wdata, lsu_rdata, lsu_rsp_val;
+        uint8_t  lsu_rsp_pend;
+    } saved_tta[8];
 
     // Peripherals
     uint64_t mtime, mtimecmp;
@@ -214,8 +216,53 @@ static uint64_t sv39_translate(Sim64 *s, uint64_t va, int access, int *fault) {
     return 0;
 }
 
+static void save_tta_latches(Sim64 *s) {
+    if (s->irq_saved_sp >= 8) return;
+    int i = s->irq_saved_sp++;
+    s->saved_tta[i].link_pc = s->link_pc;
+    s->saved_tta[i].gcu_a = s->gcu_a;
+    s->saved_tta[i].csr_out = s->csr_out;
+    memcpy(s->saved_tta[i].alu_a, s->alu_a, sizeof(s->alu_a));
+    memcpy(s->saved_tta[i].alu_m, s->alu_m, sizeof(s->alu_m));
+    memcpy(s->saved_tta[i].alu_res, s->alu_res, sizeof(s->alu_res));
+    memcpy(s->saved_tta[i].alu_p1_val, s->alu_p1_val, sizeof(s->alu_p1_val));
+    memcpy(s->saved_tta[i].alu_p1_en, s->alu_p1_en, sizeof(s->alu_p1_en));
+    s->saved_tta[i].b0 = s->b0; s->saved_tta[i].b1 = s->b1;
+    s->saved_tta[i].shf_a = s->shf_a; s->saved_tta[i].shf_res = s->shf_res;
+    s->saved_tta[i].shf_p1 = s->shf_p1; s->saved_tta[i].shf_p1_en = s->shf_p1_en;
+    s->saved_tta[i].mul_a = s->mul_a; s->saved_tta[i].mul_res = s->mul_res;
+    s->saved_tta[i].mul_p1 = s->mul_p1; s->saved_tta[i].mul_p2 = s->mul_p2;
+    s->saved_tta[i].mul_p1_en = s->mul_p1_en; s->saved_tta[i].mul_p2_en = s->mul_p2_en;
+    s->saved_tta[i].lsu_addr = s->lsu_addr; s->saved_tta[i].lsu_wdata = s->lsu_wdata;
+    s->saved_tta[i].lsu_rdata = s->lsu_rdata; s->saved_tta[i].lsu_rsp_val = s->lsu_rsp_val;
+    s->saved_tta[i].lsu_rsp_pend = s->lsu_rsp_pend;
+}
+
+static void restore_tta_latches(Sim64 *s) {
+    if (s->irq_saved_sp <= 0) return;
+    int i = --s->irq_saved_sp;
+    s->link_pc = s->saved_tta[i].link_pc;
+    s->gcu_a = s->saved_tta[i].gcu_a;
+    s->csr_out = s->saved_tta[i].csr_out;
+    memcpy(s->alu_a, s->saved_tta[i].alu_a, sizeof(s->alu_a));
+    memcpy(s->alu_m, s->saved_tta[i].alu_m, sizeof(s->alu_m));
+    memcpy(s->alu_res, s->saved_tta[i].alu_res, sizeof(s->alu_res));
+    memcpy(s->alu_p1_val, s->saved_tta[i].alu_p1_val, sizeof(s->alu_p1_val));
+    memcpy(s->alu_p1_en, s->saved_tta[i].alu_p1_en, sizeof(s->alu_p1_en));
+    s->b0 = s->saved_tta[i].b0; s->b1 = s->saved_tta[i].b1;
+    s->shf_a = s->saved_tta[i].shf_a; s->shf_res = s->saved_tta[i].shf_res;
+    s->shf_p1 = s->saved_tta[i].shf_p1; s->shf_p1_en = s->saved_tta[i].shf_p1_en;
+    s->mul_a = s->saved_tta[i].mul_a; s->mul_res = s->saved_tta[i].mul_res;
+    s->mul_p1 = s->saved_tta[i].mul_p1; s->mul_p2 = s->saved_tta[i].mul_p2;
+    s->mul_p1_en = s->saved_tta[i].mul_p1_en; s->mul_p2_en = s->saved_tta[i].mul_p2_en;
+    s->lsu_addr = s->saved_tta[i].lsu_addr; s->lsu_wdata = s->saved_tta[i].lsu_wdata;
+    s->lsu_rdata = s->saved_tta[i].lsu_rdata; s->lsu_rsp_val = s->saved_tta[i].lsu_rsp_val;
+    s->lsu_rsp_pend = s->saved_tta[i].lsu_rsp_pend;
+}
+
 static void raise_pf(Sim64 *s, uint64_t cause, uint64_t va) {
     if (!s->stvec) return;
+    save_tta_latches(s);
     s->sepc = s->pc_exec;
     s->scause = cause;
     s->stval = va;
@@ -451,27 +498,10 @@ static int step(Sim64 *s, FILE *trace) {
     }
 
     // CLINT supervisor timer interrupt injection (when SSTATUS.SIE=1 and stvec!=0)
-    if (!s->rep_act && !s->redirect_pend && s->stvec && !s->irq_saved_valid &&
+    if (!s->rep_act && !s->redirect_pend && s->stvec && s->irq_saved_sp == 0 &&
         s->mtime >= s->mtimecmp && (s->mstatus & 2ULL)) {
         // Snapshot live TTA FU transport latches so async IRQ is 100% transparent
-        s->irq_saved_valid = 1;
-        s->saved_link_pc = s->link_pc;
-        s->saved_gcu_a = s->gcu_a;
-        s->saved_csr_out = s->csr_out;
-        memcpy(s->saved_alu_a, s->alu_a, sizeof(s->alu_a));
-        memcpy(s->saved_alu_m, s->alu_m, sizeof(s->alu_m));
-        memcpy(s->saved_alu_res, s->alu_res, sizeof(s->alu_res));
-        memcpy(s->saved_alu_p1_val, s->alu_p1_val, sizeof(s->alu_p1_val));
-        memcpy(s->saved_alu_p1_en, s->alu_p1_en, sizeof(s->alu_p1_en));
-        s->saved_b0 = s->b0; s->saved_b1 = s->b1;
-        s->saved_shf_a = s->shf_a; s->saved_shf_res = s->shf_res;
-        s->saved_shf_p1 = s->shf_p1; s->saved_shf_p1_en = s->shf_p1_en;
-        s->saved_mul_a = s->mul_a; s->saved_mul_res = s->mul_res;
-        s->saved_mul_p1 = s->mul_p1; s->saved_mul_p2 = s->mul_p2;
-        s->saved_mul_p1_en = s->mul_p1_en; s->saved_mul_p2_en = s->mul_p2_en;
-        s->saved_lsu_addr = s->lsu_addr; s->saved_lsu_wdata = s->lsu_wdata;
-        s->saved_lsu_rdata = s->lsu_rdata; s->saved_lsu_rsp_val = s->lsu_rsp_val;
-        s->saved_lsu_rsp_pend = s->lsu_rsp_pend;
+        save_tta_latches(s);
 
         s->sepc = s->pc_fetch;
         s->scause = (1ULL << 63) | 5ULL;
@@ -629,26 +659,7 @@ static int step(Sim64 *s, FILE *trace) {
                 uint64_t spie = (s->mstatus >> 5) & 1ULL;
                 s->mstatus = (s->mstatus & ~2ULL) | (spie << 1) | 32ULL;
                 s->priv = (uint8_t)((s->mstatus >> 8) & 1u);
-                if (s->irq_saved_valid) {
-                    s->irq_saved_valid = 0;
-                    s->link_pc = s->saved_link_pc;
-                    s->gcu_a = s->saved_gcu_a;
-                    s->csr_out = s->saved_csr_out;
-                    memcpy(s->alu_a, s->saved_alu_a, sizeof(s->alu_a));
-                    memcpy(s->alu_m, s->saved_alu_m, sizeof(s->alu_m));
-                    memcpy(s->alu_res, s->saved_alu_res, sizeof(s->alu_res));
-                    memcpy(s->alu_p1_val, s->saved_alu_p1_val, sizeof(s->alu_p1_val));
-                    memcpy(s->alu_p1_en, s->saved_alu_p1_en, sizeof(s->alu_p1_en));
-                    s->b0 = s->saved_b0; s->b1 = s->saved_b1;
-                    s->shf_a = s->saved_shf_a; s->shf_res = s->saved_shf_res;
-                    s->shf_p1 = s->saved_shf_p1; s->shf_p1_en = s->saved_shf_p1_en;
-                    s->mul_a = s->saved_mul_a; s->mul_res = s->saved_mul_res;
-                    s->mul_p1 = s->saved_mul_p1; s->mul_p2 = s->saved_mul_p2;
-                    s->mul_p1_en = s->saved_mul_p1_en; s->mul_p2_en = s->saved_mul_p2_en;
-                    s->lsu_addr = s->saved_lsu_addr; s->lsu_wdata = s->saved_lsu_wdata;
-                    s->lsu_rdata = s->saved_lsu_rdata; s->lsu_rsp_val = s->saved_lsu_rsp_val;
-                    s->lsu_rsp_pend = s->saved_lsu_rsp_pend;
-                }
+                restore_tta_latches(s);
             }
         } else if (d == 30) { // JUMP
             s->redirect_pc = v; s->redirect_pend = 1;
