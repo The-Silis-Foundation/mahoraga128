@@ -19,7 +19,14 @@ entity mahoraga_core is
     G_BUNDLE_W       : integer    := 128;
     G_PRIV_EN        : boolean    := false;
     G_MMU_EN         : boolean    := false;
-    G_TLB_ENTRIES    : integer    := 16
+    G_TLB_ENTRIES    : integer    := 16;
+    G_CACHE_EN       : boolean    := false;
+    G_ICACHE_KB      : natural    := 4;
+    G_DCACHE_KB      : natural    := 4;
+    G_ATOMIC_EN      : boolean    := false;
+    G_BP_EN          : boolean    := false;
+    G_BTB_ENTRIES    : natural    := 64;
+    G_SMT_EN         : boolean    := false
   );
   port (
     clk_i       : in  std_logic;
@@ -47,7 +54,8 @@ entity mahoraga_core is
     dbg_rf_wa_o : out rf_idx_t;
     dbg_rf_wd_o : out xlen_t;
     dbg_flags_o : out flags_t;
-    dbg_moves_o : out std_logic_vector(NUM_BUSES-1 downto 0)
+    dbg_moves_o : out std_logic_vector(NUM_BUSES-1 downto 0);
+    fence_i_o   : out std_logic
   );
 end entity mahoraga_core;
 
@@ -122,6 +130,12 @@ architecture rtl of mahoraga_core is
   signal gcu_sum       : std_logic := '0';
   signal gcu_mxr       : std_logic := '0';
   signal gcu_sfence    : std_logic := '0';
+  signal gcu_fence_i   : std_logic := '0';
+  signal gcu_smt_mode  : std_logic := '0';
+  signal gcu_hart1_pc  : xlen_t := (others => '0');
+  signal gcu_smt_req   : std_logic := '0';
+  signal gcu_smt_we    : std_logic := '0';
+  signal lsu_resv_clr  : std_logic := '0';
   signal mmu_stall     : std_logic := '0';
   signal mmu_ifault    : std_logic := '0';
   signal mmu_ifaddr    : xlen_t := (others => '0');
@@ -209,6 +223,10 @@ begin
   assert (not G_MMU_EN) or G_PRIV_EN
     report "mahoraga_core: G_MMU_EN=true requires G_PRIV_EN=true"
     severity failure;
+  -- Elaboration check: G_SMT_EN requires 8+ buses, 2+ ALUs, 2+ LSUs, and G_PRIV_EN
+  assert (not G_SMT_EN) or (NUM_BUSES >= 8 and N_ALU_SWAR >= 2 and N_LSU >= 2 and G_PRIV_EN)
+    report "mahoraga_core: G_SMT_EN=true requires NUM_BUSES>=8, N_ALU_SWAR>=2, N_LSU>=2, G_PRIV_EN=true"
+    severity failure;
 
   stall_ext   <= '1' when (or lsu_stall) = '1' or imem_rsp_i.ready = '0' else '0';
   stall_core  <= (stall_ext or mmu_stall) when G_MMU_EN else stall_ext;
@@ -231,7 +249,7 @@ begin
   eff_dfault <= (dmem_fault_i or mmu_dfault) when G_MMU_EN else dmem_fault_i;
   eff_dfaddr <= mmu_dfaddr when (G_MMU_EN and mmu_dfault = '1') else dmem_fault_addr_i;
 
-  gen_mmu : if G_MMU_EN generate
+  gen_mmu32 : if G_MMU_EN and XLEN = 32 generate
     u_mmu : entity work.mmu_sv32
       generic map (
         G_TLB_ENTRIES => G_TLB_ENTRIES
@@ -257,7 +275,40 @@ begin
         dmem_fault_we_o   => mmu_dfwe,
         dmem_fault_addr_o => mmu_dfaddr
       );
-  end generate gen_mmu;
+  end generate gen_mmu32;
+
+  gen_mmu39 : if G_MMU_EN and XLEN = 64 generate
+    u_mmu : entity work.mmu_sv39
+      generic map (
+        G_TLB_ENTRIES => G_TLB_ENTRIES
+      )
+      port map (
+        clk_i             => clk_i,
+        rst_i             => rst_i,
+        satp_i            => gcu_satp,
+        priv_mode_i       => gcu_priv_mode,
+        mstatus_sum_i     => gcu_sum,
+        mstatus_mxr_i     => gcu_mxr,
+        sfence_i          => gcu_sfence,
+        mem_rdy_i         => (not stall_ext) and dmem_rsp_i(0).ready,
+        core_imem_req_i   => virt_imem_req,
+        core_dmem0_req_i  => lsu0_dmem_req,
+        dmem0_rsp_i       => dmem_rsp_i(0),
+        phys_imem_req_o   => phys_imem_req,
+        phys_dmem0_req_o  => phys_dmem0_req,
+        mmu_stall_o       => mmu_stall,
+        imem_fault_o      => mmu_ifault,
+        imem_fault_addr_o => mmu_ifaddr,
+        dmem_fault_o      => mmu_dfault,
+        dmem_fault_we_o   => mmu_dfwe,
+        dmem_fault_addr_o => mmu_dfaddr
+      );
+  end generate gen_mmu39;
+
+  fence_i_o <= gcu_fence_i;
+  lsu_resv_clr <= '1' when (G_PRIV_EN and (gcu_trap_sq = '1' or
+                            (gcu_trig_we = '1' and gcu_trig_op = GCU_OP_SYS and
+                             (gcu_trig_b(2 downto 0) = "010" or gcu_trig_b(2 downto 0) = "011")))) else '0';
 
   active_inst <= rep_inst_reg when rep_act_reg = '1' else imem_rsp_i.rdata;
   bundle_val  <= if_valid_reg and (not gcu_redirect) and (not gcu_halted) and (not stall_core);
@@ -658,14 +709,24 @@ begin
         when 27 =>
           if NUM_BUSES < 5 then
             lsu_wdata_we(0) <= '1'; lsu_wdata_d(0) <= bus_data(1);
+          elsif G_ATOMIC_EN then
+            lsu_trig_we(1) <= '1'; lsu_trig_op(1) <= LSU_OP_LR_W; lsu_trig_off(1) <= bus_data(1);
           end if;
         when 28 =>
           if NUM_BUSES < 5 then
             gcu_trig_we <= '1'; gcu_trig_op <= GCU_OP_TBL_BASE; gcu_trig_b <= bus_data(1);
+          elsif G_ATOMIC_EN then
+            lsu_trig_we(1) <= '1'; lsu_trig_op(1) <= LSU_OP_SC_W; lsu_trig_off(1) <= bus_data(1);
           end if;
         when 29 =>
           if NUM_BUSES < 5 then
             gcu_trig_we <= '1'; gcu_trig_op <= GCU_OP_TBL_JUMP; gcu_trig_b <= bus_data(1);
+          elsif G_ATOMIC_EN then
+            lsu_trig_we(1) <= '1'; lsu_trig_op(1) <= LSU_OP_LR_D; lsu_trig_off(1) <= bus_data(1);
+          end if;
+        when 30 =>
+          if NUM_BUSES >= 5 and G_ATOMIC_EN then
+            lsu_trig_we(1) <= '1'; lsu_trig_op(1) <= LSU_OP_SC_D; lsu_trig_off(1) <= bus_data(1);
           end if;
         when others => null;
       end case;
@@ -687,6 +748,12 @@ begin
         when 22 => rfw_we(1) <= '1'; rfw_data(1) <= bus_data(2);
         when 23 => b0_we <= '1'; b0_data <= bus_data(2)(0);
         when 24 => b1_we <= '1'; b1_data <= bus_data(2)(0);
+        when 25 to 28 =>
+          if G_ATOMIC_EN then
+            lsu_trig_we(0)  <= '1';
+            lsu_trig_op(0)  <= std_logic_vector(to_unsigned(bus_dst_code(2) - 15, 4));
+            lsu_trig_off(0) <= bus_data(2);
+          end if;
         when others => null;
       end case;
     end if;
@@ -704,6 +771,12 @@ begin
         when 14 => rfw_we(1) <= '1'; rfw_data(1) <= bus_data(3);
         when 15 to 24 =>
           if NUM_BUSES < 5 then
+            lsu_trig_we(0) <= '1';
+            lsu_trig_op(0) <= std_logic_vector(to_unsigned(bus_dst_code(3) - 15, 4));
+            lsu_trig_off(0) <= bus_data(3);
+          end if;
+        when 25 to 28 =>
+          if NUM_BUSES < 5 and G_ATOMIC_EN then
             lsu_trig_we(0) <= '1';
             lsu_trig_op(0) <= std_logic_vector(to_unsigned(bus_dst_code(3) - 15, 4));
             lsu_trig_off(0) <= bus_data(3);
@@ -872,43 +945,51 @@ begin
 
   gen_lsu0 : if N_LSU > 0 generate
     u_lsu0 : entity work.fu_lsu
+      generic map (
+        G_ATOMIC_EN => G_ATOMIC_EN
+      )
       port map (
-        clk_i      => clk_i,
-        rst_i      => rst_i,
-        stall_i    => stall_core,
-        addr_we_i  => lsu_addr_we(0),
-        addr_i     => lsu_addr_d(0),
-        wdata_we_i => lsu_wdata_we(0),
-        wdata_i    => lsu_wdata_d(0),
-        trig_we_i  => lsu_twe_eff(0),
-        trig_op_i  => lsu_trig_op(0),
-        trig_off_i => lsu_trig_off(0),
-        rdata_o    => lsu_rdata(0),
-        dmem_req_o => lsu0_dmem_req,
-        dmem_rsp_i => dmem_rsp_i(0),
-        stall_o    => lsu_stall(0),
-        err_o      => lsu_err(0)
+        clk_i        => clk_i,
+        rst_i        => rst_i,
+        stall_i      => stall_core,
+        resv_clear_i => lsu_resv_clr,
+        addr_we_i    => lsu_addr_we(0),
+        addr_i       => lsu_addr_d(0),
+        wdata_we_i   => lsu_wdata_we(0),
+        wdata_i      => lsu_wdata_d(0),
+        trig_we_i    => lsu_twe_eff(0),
+        trig_op_i    => lsu_trig_op(0),
+        trig_off_i   => lsu_trig_off(0),
+        rdata_o      => lsu_rdata(0),
+        dmem_req_o   => lsu0_dmem_req,
+        dmem_rsp_i   => dmem_rsp_i(0),
+        stall_o      => lsu_stall(0),
+        err_o        => lsu_err(0)
       );
   end generate gen_lsu0;
 
   gen_lsu : for i in 1 to N_LSU-1 generate
     u_lsu : entity work.fu_lsu
+      generic map (
+        G_ATOMIC_EN => G_ATOMIC_EN
+      )
       port map (
-        clk_i      => clk_i,
-        rst_i      => rst_i,
-        stall_i    => stall_core,
-        addr_we_i  => lsu_addr_we(i),
-        addr_i     => lsu_addr_d(i),
-        wdata_we_i => lsu_wdata_we(i),
-        wdata_i    => lsu_wdata_d(i),
-        trig_we_i  => lsu_twe_eff(i),
-        trig_op_i  => lsu_trig_op(i),
-        trig_off_i => lsu_trig_off(i),
-        rdata_o    => lsu_rdata(i),
-        dmem_req_o => dmem_req_o(i),
-        dmem_rsp_i => dmem_rsp_i(i),
-        stall_o    => lsu_stall(i),
-        err_o      => lsu_err(i)
+        clk_i        => clk_i,
+        rst_i        => rst_i,
+        stall_i      => stall_core,
+        resv_clear_i => lsu_resv_clr,
+        addr_we_i    => lsu_addr_we(i),
+        addr_i       => lsu_addr_d(i),
+        wdata_we_i   => lsu_wdata_we(i),
+        wdata_i      => lsu_wdata_d(i),
+        trig_we_i    => lsu_twe_eff(i),
+        trig_op_i    => lsu_trig_op(i),
+        trig_off_i   => lsu_trig_off(i),
+        rdata_o      => lsu_rdata(i),
+        dmem_req_o   => dmem_req_o(i),
+        dmem_rsp_i   => dmem_rsp_i(i),
+        stall_o      => lsu_stall(i),
+        err_o        => lsu_err(i)
       );
   end generate gen_lsu;
 
@@ -922,7 +1003,15 @@ begin
         G_BUNDLE_W       => G_BUNDLE_W,
         G_TLB_ENTRIES    => G_TLB_ENTRIES,
         G_PRIV_EN        => G_PRIV_EN,
-        G_MMU_EN         => G_MMU_EN
+        G_MMU_EN         => G_MMU_EN,
+        G_CACHE_EN       => G_CACHE_EN,
+        G_ICACHE_KB      => G_ICACHE_KB,
+        G_DCACHE_KB      => G_DCACHE_KB,
+        G_ATOMIC_EN      => G_ATOMIC_EN,
+        G_BP_EN          => G_BP_EN,
+        G_BTB_ENTRIES    => G_BTB_ENTRIES,
+        G_SMT_EN         => G_SMT_EN,
+        G_HART_ID        => 0
       )
       port map (
         clk_i             => clk_i,
@@ -969,7 +1058,12 @@ begin
         satp_o            => gcu_satp,
         mstatus_sum_o     => gcu_sum,
         mstatus_mxr_o     => gcu_mxr,
-        sfence_o          => gcu_sfence
+        sfence_o          => gcu_sfence,
+        fence_i_o         => gcu_fence_i,
+        smt_mode_o        => gcu_smt_mode,
+        hart1_pc_o        => gcu_hart1_pc,
+        smt_mode_req_o    => gcu_smt_req,
+        smt_mode_we_o     => gcu_smt_we
       );
   end generate gen_gcu;
 

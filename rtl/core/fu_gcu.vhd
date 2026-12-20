@@ -17,7 +17,15 @@ entity fu_gcu is
     G_BUNDLE_W       : integer := 128;
     G_TLB_ENTRIES    : integer := 16;
     G_PRIV_EN        : boolean := false;
-    G_MMU_EN         : boolean := false
+    G_MMU_EN         : boolean := false;
+    G_CACHE_EN       : boolean := false;
+    G_ICACHE_KB      : natural := 4;
+    G_DCACHE_KB      : natural := 4;
+    G_ATOMIC_EN      : boolean := false;
+    G_BP_EN          : boolean := false;
+    G_BTB_ENTRIES    : natural := 64;
+    G_SMT_EN         : boolean := false;
+    G_HART_ID        : natural := 0
   );
   port (
     clk_i        : in  std_logic;
@@ -71,7 +79,13 @@ entity fu_gcu is
     satp_o            : out xlen_t;
     mstatus_sum_o     : out std_logic;
     mstatus_mxr_o     : out std_logic;
-    sfence_o          : out std_logic
+    sfence_o          : out std_logic;
+    fence_i_o         : out std_logic;
+    -- Optional SMT hooks (used only when G_SMT_EN = true)
+    smt_mode_o        : out std_logic;
+    hart1_pc_o        : out xlen_t;
+    smt_mode_req_o    : out std_logic;
+    smt_mode_we_o     : out std_logic
   );
 end entity fu_gcu;
 
@@ -128,11 +142,46 @@ architecture rtl of fu_gcu is
   signal sscratch_reg   : xlen_t := (others => '0');
   signal satp_reg       : xlen_t := (others => '0');
   signal sfence_reg     : std_logic := '0';
+  signal fence_i_reg    : std_logic := '0';
+  signal smt_mode_reg   : std_logic := '0';
+  signal hart1_pc_reg   : xlen_t := (others => '0');
+  signal smt_mode_we_r  : std_logic := '0';
   signal trap_squash_c  : std_logic := '0';
   signal trap_to_s_c    : std_logic := '0';
   signal trap_cause_c   : natural range 0 to 15 := 0;
   signal trap_is_irq_c  : std_logic := '0';
   signal trap_tval_c    : xlen_t := (others => '0');
+
+  -- Optional BTB + 2-bit saturating predictor (used only when G_BP_EN = true)
+  function bp_clog2(n : natural) return natural is
+    variable v : natural := 0;
+    variable r : natural := 1;
+  begin
+    while r < n loop
+      r := r * 2;
+      v := v + 1;
+    end loop;
+    return v;
+  end function;
+  constant BP_OFF_BITS : natural := bp_clog2(G_BUNDLE_W / 8);
+  constant BP_IDX_BITS : natural := bp_clog2(G_BTB_ENTRIES);
+  type btb_entry_t is record
+    valid  : std_logic;
+    tag    : xlen_t;
+    target : xlen_t;
+    ctr    : unsigned(1 downto 0);
+  end record;
+  constant BTB_ZERO : btb_entry_t := (
+    valid  => '0',
+    tag    => (others => '0'),
+    target => (others => '0'),
+    ctr    => "10"
+  );
+  type btb_arr_t is array (0 to G_BTB_ENTRIES - 1) of btb_entry_t;
+  signal btb_reg         : btb_arr_t := (others => BTB_ZERO);
+  signal pred_taken_reg  : std_logic := '0';
+  signal pred_target_reg : xlen_t := (others => '0');
+  signal pred_pc_reg     : xlen_t := (others => '0');
 
   function build_mfeat0 return xlen_t is
     variable v : std_logic_vector(31 downto 0) := (others => '0');
@@ -202,15 +251,22 @@ architecture rtl of fu_gcu is
       if XLEN = 64 then v(1 downto 0) := "10"; else v(1 downto 0) := "01"; end if;
       v(7 downto 2) := std_logic_vector(to_unsigned(G_TLB_ENTRIES, 6));
     end if;
-    if G_PRIV_EN then v(24) := '1'; end if;
-    if FU_AMO_EN then v(25) := '1'; end if;
+    if G_CACHE_EN then
+      v(15 downto 8)  := std_logic_vector(to_unsigned(G_ICACHE_KB, 8));
+      v(23 downto 16) := std_logic_vector(to_unsigned(G_DCACHE_KB, 8));
+    end if;
+    if G_PRIV_EN   then v(24) := '1'; end if;
+    if G_ATOMIC_EN or FU_AMO_EN then v(25) := '1'; end if;
+    if G_BP_EN     then v(26) := '1'; end if;
+    if G_SMT_EN    then v(27) := '1'; end if;
     return std_logic_vector(resize(unsigned(v), XLEN));
   end function;
 
   function build_march_cfg3 return xlen_t is
     variable v : std_logic_vector(31 downto 0) := (others => '0');
   begin
-    v(15 downto 0) := x"0070"; -- ARCH_REV v0.7.0
+    v(15 downto 0)  := x"0070"; -- ARCH_REV v0.7.0
+    v(19 downto 16) := std_logic_vector(to_unsigned(G_HART_ID, 4));
     return std_logic_vector(resize(unsigned(v), XLEN));
   end function;
 
@@ -231,6 +287,11 @@ begin
   mstatus_sum_o <= mstatus_reg(18) when G_PRIV_EN else '0';
   mstatus_mxr_o <= mstatus_reg(19) when G_PRIV_EN else '0';
   sfence_o      <= sfence_reg when G_MMU_EN else '0';
+  fence_i_o     <= fence_i_reg;
+  smt_mode_o    <= smt_mode_reg when G_SMT_EN else '0';
+  hart1_pc_o    <= hart1_pc_reg when G_SMT_EN else (others => '0');
+  smt_mode_req_o <= op_a_reg(0) when G_SMT_EN else '0';
+  smt_mode_we_o <= smt_mode_we_r when G_SMT_EN else '0';
 
   -- Combinational precise-trap detection (active only when G_PRIV_EN = true)
   p_trap_eval : process (all)
@@ -347,11 +408,17 @@ begin
   end process p_trap_eval;
 
   process (clk_i)
-    variable v_csr_addr : natural;
-    variable v_status   : xlen_t;
-    variable v_flags_v  : xlen_t;
-    variable v_target   : xlen_t;
-    variable v_trig_br  : boolean;
+    variable v_csr_addr  : natural;
+    variable v_status    : xlen_t;
+    variable v_flags_v   : xlen_t;
+    variable v_target    : xlen_t;
+    variable v_trig_br   : boolean;
+    variable v_bp_idx_ex : natural range 0 to G_BTB_ENTRIES - 1;
+    variable v_bp_idx_fe : natural range 0 to G_BTB_ENTRIES - 1;
+    variable v_bp_hit_fe : boolean;
+    variable v_bp_tgt_fe : xlen_t;
+    variable v_bp_hit_ok : boolean;
+    variable v_bp_mispr  : boolean;
   begin
     if rising_edge(clk_i) then
       if rst_i = '1' then
@@ -390,6 +457,14 @@ begin
         sscratch_reg   <= (others => '0');
         satp_reg       <= (others => '0');
         sfence_reg     <= '0';
+        fence_i_reg    <= '0';
+        smt_mode_reg   <= '0';
+        hart1_pc_reg   <= (others => '0');
+        smt_mode_we_r  <= '0';
+        btb_reg        <= (others => BTB_ZERO);
+        pred_taken_reg <= '0';
+        pred_target_reg <= (others => '0');
+        pred_pc_reg    <= (others => '0');
       else
         -- Latch sticky diagnostics
         if lsu_wcoll_i = '1' then
@@ -421,12 +496,21 @@ begin
           op_a_reg <= a_data_i;
         end if;
 
-        -- Default clear redirect & sfence pulses
+        -- Default clear redirect, sfence, fence.i & smt pulses
         redir_pend_reg <= '0';
         tbl_jump_pend  <= '0';
         sfence_reg     <= '0';
+        fence_i_reg    <= '0';
+        smt_mode_we_r  <= '0';
         v_trig_br      := false;
         v_target       := trig_b_i;
+        v_bp_hit_ok    := false;
+        v_bp_mispr     := false;
+        if G_BP_EN then
+          v_bp_idx_ex := to_integer(unsigned(pc_exec_reg(BP_OFF_BITS + BP_IDX_BITS - 1 downto BP_OFF_BITS)));
+        else
+          v_bp_idx_ex := 0;
+        end if;
 
         -- Trap entry (highest priority when G_PRIV_EN = true)
         if G_PRIV_EN and trap_squash_c = '1' then
@@ -452,6 +536,9 @@ begin
           redir_pend_reg <= '1';
           redir_pc_reg   <= v_target;
           v_trig_br      := true;
+          if G_BP_EN then
+            pred_taken_reg <= '0';
+          end if;
         -- Stage 2 of registered TBL_JUMP (breaks RF->BUS6->shift+add->PC path)
         elsif tbl_jump_pend = '1' then
           v_target := std_logic_vector(
@@ -464,9 +551,30 @@ begin
         elsif trig_we_i = '1' then
           case trig_op_i is
             when GCU_OP_JUMP =>
-              redir_pend_reg <= '1';
-              redir_pc_reg   <= v_target;
-              v_trig_br      := true;
+              if G_BP_EN then
+                btb_reg(v_bp_idx_ex).valid  <= '1';
+                btb_reg(v_bp_idx_ex).tag    <= pc_exec_reg;
+                btb_reg(v_bp_idx_ex).target <= v_target;
+                if btb_reg(v_bp_idx_ex).valid = '1' and btb_reg(v_bp_idx_ex).tag = pc_exec_reg then
+                  if btb_reg(v_bp_idx_ex).ctr /= "11" then
+                    btb_reg(v_bp_idx_ex).ctr <= btb_reg(v_bp_idx_ex).ctr + 1;
+                  end if;
+                else
+                  btb_reg(v_bp_idx_ex).ctr <= "10";
+                end if;
+                if pred_taken_reg = '1' and pred_pc_reg = pc_exec_reg and pred_target_reg = v_target then
+                  -- Correctly predicted taken: zero redirect bubble!
+                  v_bp_hit_ok := true;
+                else
+                  redir_pend_reg <= '1';
+                  redir_pc_reg   <= v_target;
+                  v_trig_br      := true;
+                end if;
+              else
+                redir_pend_reg <= '1';
+                redir_pc_reg   <= v_target;
+                v_trig_br      := true;
+              end if;
 
             when GCU_OP_CALL =>
               link_reg       <= std_logic_vector(unsigned(pc_exec_reg) + PC_INC);
@@ -545,6 +653,15 @@ begin
                   csr_rdata_reg <= build_march_cfg2;
                 when CSR_MARCH_CFG3_ADDR =>
                   csr_rdata_reg <= build_march_cfg3;
+                when CSR_SMT_MODE_ADDR =>
+                  if G_SMT_EN then
+                    csr_rdata_reg    <= (others => '0');
+                    csr_rdata_reg(0) <= smt_mode_reg;
+                  else
+                    csr_rdata_reg <= (others => '0');
+                  end if;
+                when CSR_HART1_PC_ADDR =>
+                  if G_SMT_EN then csr_rdata_reg <= hart1_pc_reg; else csr_rdata_reg <= (others => '0'); end if;
                 when CSR_SSTATUS_ADDR =>
                   if G_PRIV_EN then csr_rdata_reg <= mstatus_reg and SSTATUS_MASK; else csr_rdata_reg <= (others => '0'); end if;
                 when CSR_STVEC_ADDR =>
@@ -597,6 +714,12 @@ begin
                   when CSR_STVAL_ADDR    => stval_reg    <= op_a_reg;
                   when CSR_SSCRATCH_ADDR => sscratch_reg <= op_a_reg;
                   when CSR_SATP_ADDR     => if G_MMU_EN then satp_reg <= op_a_reg; end if;
+                  when CSR_SMT_MODE_ADDR =>
+                    if G_SMT_EN then
+                      smt_mode_reg  <= op_a_reg(0);
+                      smt_mode_we_r <= '1';
+                    end if;
+                  when CSR_HART1_PC_ADDR => if G_SMT_EN then hart1_pc_reg <= op_a_reg; end if;
                   when others => null;
                 end case;
               end if;
@@ -623,6 +746,18 @@ begin
                   v_trig_br      := true;
                 elsif G_MMU_EN and trig_b_i(2 downto 0) = "100" and priv_mode_reg /= PRIV_U then -- SFENCE.VMA
                   sfence_reg <= '1';
+                elsif trig_b_i(2 downto 0) = "101" then -- FENCE.I
+                  fence_i_reg <= '1';
+                  if G_BP_EN then
+                    btb_reg        <= (others => BTB_ZERO);
+                    pred_taken_reg <= '0';
+                  end if;
+                end if;
+              elsif trig_b_i(2 downto 0) = "101" then -- FENCE.I (also valid when G_PRIV_EN = false)
+                fence_i_reg <= '1';
+                if G_BP_EN then
+                  btb_reg        <= (others => BTB_ZERO);
+                  pred_taken_reg <= '0';
                 end if;
               end if;
 
@@ -630,14 +765,42 @@ begin
               null;
           end case;
         end if;
+        -- Branch predictor mispredict check (predicted taken, actually fell through)
+        if G_BP_EN and (not v_bp_hit_ok) and (not v_trig_br) and
+           bundle_val_i = '1' and pred_taken_reg = '1' and pred_pc_reg = pc_exec_reg then
+          if btb_reg(v_bp_idx_ex).valid = '1' and btb_reg(v_bp_idx_ex).tag = pc_exec_reg then
+            if btb_reg(v_bp_idx_ex).ctr /= "00" then
+              btb_reg(v_bp_idx_ex).ctr <= btb_reg(v_bp_idx_ex).ctr - 1;
+            end if;
+          end if;
+          v_bp_mispr     := true;
+          v_target       := std_logic_vector(unsigned(pc_exec_reg) + PC_INC);
+          redir_pend_reg <= '1';
+          redir_pc_reg   <= v_target;
+          v_trig_br      := true;
+        end if;
         end if; -- stall_i = '0'
 
         -- Halt & PC / REPEAT progression
         if stall_i = '0' and halted_reg = '0' then
+          v_bp_hit_fe := false;
+          v_bp_tgt_fe := (others => '0');
+          if G_BP_EN then
+            v_bp_idx_fe := to_integer(unsigned(pc_fetch_reg(BP_OFF_BITS + BP_IDX_BITS - 1 downto BP_OFF_BITS)));
+            if btb_reg(v_bp_idx_fe).valid = '1' and btb_reg(v_bp_idx_fe).tag = pc_fetch_reg and
+               btb_reg(v_bp_idx_fe).ctr(1) = '1' then
+              v_bp_hit_fe := true;
+              v_bp_tgt_fe := btb_reg(v_bp_idx_fe).target;
+            end if;
+          end if;
+
           if v_trig_br then
-            -- Branch triggered this cycle: redirect next cycle, cancel repeat
+            -- Branch/mispredict/trap redirect
             rep_cnt_reg  <= (others => '0');
             pc_fetch_reg <= v_target;
+            if G_BP_EN then
+              pred_taken_reg <= '0';
+            end if;
           elsif bundle_val_i = '1' and halt_i = '1' and rep_cnt_reg = 0 then
             halted_reg <= '1';
           elsif bundle_val_i = '1' and rep_cnt_reg /= 0 then
@@ -651,8 +814,18 @@ begin
             -- Start REPEAT loop: hold current bundle for repeat_i more cycles
             rep_cnt_reg <= unsigned(repeat_i);
           else
-            pc_exec_reg  <= pc_fetch_reg;
-            pc_fetch_reg <= std_logic_vector(unsigned(pc_fetch_reg) + PC_INC);
+            pc_exec_reg <= pc_fetch_reg;
+            if G_BP_EN and v_bp_hit_fe then
+              pred_taken_reg  <= '1';
+              pred_pc_reg     <= pc_fetch_reg;
+              pred_target_reg <= v_bp_tgt_fe;
+              pc_fetch_reg    <= v_bp_tgt_fe;
+            else
+              if G_BP_EN then
+                pred_taken_reg <= '0';
+              end if;
+              pc_fetch_reg <= std_logic_vector(unsigned(pc_fetch_reg) + PC_INC);
+            end if;
           end if;
         end if;
       end if;

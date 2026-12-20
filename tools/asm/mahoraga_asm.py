@@ -65,6 +65,8 @@ BUS_DST_MAP: List[Dict[str, int]] = [
         "ALU0.A": 19, "SHIFT0.A": 20, "LSU1.ADDR": 21,
         "RFW1": 22, "B0": 23, "B1": 24,
         "ALU1.TRIG_CMP_GTU": 25, "ALU1.TRIG_CMP_GTS": 26,
+        "LSU1.TRIG_LR_W": 27, "LSU1.TRIG_SC_W": 28,
+        "LSU1.TRIG_LR_D": 29, "LSU1.TRIG_SC_D": 30,
     },
     # BUS2 (5b)
     {
@@ -72,6 +74,8 @@ BUS_DST_MAP: List[Dict[str, int]] = [
         **{f"SHIFT0.TRIG_{op}": 5 + i for i, op in enumerate(SHIFT_OPS)},
         "ALU0.A": 20, "ALU1.A": 21,
         "RFW1": 22, "B0": 23, "B1": 24,
+        "LSU0.TRIG_LR_W": 25, "LSU0.TRIG_SC_W": 26,
+        "LSU0.TRIG_LR_D": 27, "LSU0.TRIG_SC_D": 28,
     },
     # BUS3 (4b)
     {
@@ -206,6 +210,8 @@ def _solve_bundle_64(
                 op = name[len("LSU0.TRIG_"):]
                 if op in LSU_OPS:
                     return 15 + LSU_OPS.index(op)
+                if op in ("LR_W", "SC_W", "LR_D", "SC_D"):
+                    return 25 + ("LR_W", "SC_W", "LR_D", "SC_D").index(op)
             return None
 
         def bt(pos: int) -> bool:

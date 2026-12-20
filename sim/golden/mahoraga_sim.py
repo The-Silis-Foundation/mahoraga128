@@ -243,6 +243,12 @@ class MahoragaGoldenSim:
             self.rev_dst[1][29] = "GCU0.TRIG_TBL_JUMP"
             for i, op in enumerate(LSU_OPS):
                 self.rev_dst[3][15 + i] = f"LSU0.TRIG_{op}"
+            for i, op in enumerate(["LR_W", "SC_W", "LR_D", "SC_D"]):
+                self.rev_dst[3][25 + i] = f"LSU0.TRIG_{op}"
+        else:
+            for i, op in enumerate(["LR_W", "SC_W", "LR_D", "SC_D"]):
+                self.rev_dst[2][25 + i] = f"LSU0.TRIG_{op}"
+                self.rev_dst[1][27 + i] = f"LSU1.TRIG_{op}"
 
         # Profiling counters for --profile
         self.prof = {

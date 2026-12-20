@@ -133,6 +133,9 @@ package mahoraga_pkg is
   constant CSR_MARCH_CFG1_ADDR : natural := 16#4B#;
   constant CSR_MARCH_CFG2_ADDR : natural := 16#4C#;
   constant CSR_MARCH_CFG3_ADDR : natural := 16#4D#;
+  -- Option C Split/Merge TTA-SMT control CSRs (active when G_SMT_EN = true)
+  constant CSR_SMT_MODE_ADDR   : natural := 16#4E#;
+  constant CSR_HART1_PC_ADDR   : natural := 16#4F#;
   constant CSR_SSTATUS_ADDR    : natural := 16#50#;
   constant CSR_STVEC_ADDR    : natural := 16#51#;
   constant CSR_SEPC_ADDR     : natural := 16#52#;
@@ -236,6 +239,11 @@ package mahoraga_pkg is
   constant LSU_OP_ST_W        : std_logic_vector(3 downto 0) := "0111";
   constant LSU_OP_LD_D        : std_logic_vector(3 downto 0) := "1000";
   constant LSU_OP_ST_D        : std_logic_vector(3 downto 0) := "1001";
+  -- Hardware Atomics (G_ATOMIC_EN = true)
+  constant LSU_OP_LR_W        : std_logic_vector(3 downto 0) := "1010";
+  constant LSU_OP_SC_W        : std_logic_vector(3 downto 0) := "1011";
+  constant LSU_OP_LR_D        : std_logic_vector(3 downto 0) := "1100";
+  constant LSU_OP_SC_D        : std_logic_vector(3 downto 0) := "1101";
 
   -- GCU (3-bit op)
   constant GCU_OP_JUMP        : std_logic_vector(2 downto 0) := "000";

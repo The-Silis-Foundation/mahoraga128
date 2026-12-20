@@ -22,7 +22,14 @@ entity mahoraga_top_min is
     G_BUNDLE_W       : integer := 128;
     G_PRIV_EN        : boolean := false;
     G_MMU_EN         : boolean := false;
-    G_TLB_ENTRIES    : integer := 16
+    G_TLB_ENTRIES    : integer := 16;
+    G_CACHE_EN       : boolean := false;
+    G_ICACHE_KB      : natural := 4;
+    G_DCACHE_KB      : natural := 4;
+    G_ATOMIC_EN      : boolean := false;
+    G_BP_EN          : boolean := false;
+    G_BTB_ENTRIES    : natural := 64;
+    G_SMT_EN         : boolean := false
   );
   port (
     clk_i       : in  std_logic;
@@ -56,15 +63,57 @@ end entity mahoraga_top_min;
 architecture rtl of mahoraga_top_min is
   signal core_imem_req : imem_req_t;
   signal core_imem_rsp : imem_rsp_t;
+  signal mem_imem_req  : imem_req_t;
+  signal mem_imem_rsp  : imem_rsp_t;
   signal core_dmem_req : dmem_req_arr_t;
   signal core_dmem_rsp : dmem_rsp_arr_t;
+  signal mem_dmem_req  : dmem_req_arr_t;
+  signal mem_dmem_rsp  : dmem_rsp_arr_t;
+  signal core_fence_i  : std_logic := '0';
   signal int_wcoll     : std_logic := '0';
   signal core_wcoll    : std_logic;
 begin
 
-  imem_req_o <= core_imem_req;
-  dmem_req_o <= core_dmem_req;
+  imem_req_o <= mem_imem_req;
+  dmem_req_o <= mem_dmem_req;
   core_wcoll <= int_wcoll when INT_DMEM_EN else ext_wcoll_i;
+
+  u_icache : entity work.cache_icache
+    generic map (
+      G_CACHE_EN  => G_CACHE_EN,
+      G_ICACHE_KB => G_ICACHE_KB,
+      G_BUNDLE_W  => G_BUNDLE_W
+    )
+    port map (
+      clk_i      => clk_i,
+      rst_i      => rst_i,
+      fence_i_i  => core_fence_i,
+      core_req_i => core_imem_req,
+      core_rsp_o => core_imem_rsp,
+      mem_req_o  => mem_imem_req,
+      mem_rsp_i  => mem_imem_rsp,
+      hit_o      => open,
+      miss_o     => open
+    );
+
+  gen_dcache : for i in 0 to N_LSU - 1 generate
+    u_dcache : entity work.cache_dcache
+      generic map (
+        G_CACHE_EN  => G_CACHE_EN,
+        G_DCACHE_KB => G_DCACHE_KB
+      )
+      port map (
+        clk_i      => clk_i,
+        rst_i      => rst_i,
+        flush_i    => core_fence_i,
+        core_req_i => core_dmem_req(i),
+        core_rsp_o => core_dmem_rsp(i),
+        mem_req_o  => mem_dmem_req(i),
+        mem_rsp_i  => mem_dmem_rsp(i),
+        hit_o      => open,
+        miss_o     => open
+      );
+  end generate gen_dcache;
 
   gen_int_imem : if INT_IMEM_EN generate
     u_imem : entity work.mem_imem
@@ -75,13 +124,13 @@ begin
       )
       port map (
         clk_i => clk_i,
-        req_i => core_imem_req,
-        rsp_o => core_imem_rsp
+        req_i => mem_imem_req,
+        rsp_o => mem_imem_rsp
       );
   end generate gen_int_imem;
 
   gen_ext_imem : if not INT_IMEM_EN generate
-    core_imem_rsp <= imem_rsp_i;
+    mem_imem_rsp <= imem_rsp_i;
   end generate gen_ext_imem;
 
   gen_int_dmem : if INT_DMEM_EN generate
@@ -92,14 +141,14 @@ begin
       )
       port map (
         clk_i   => clk_i,
-        req_i   => core_dmem_req,
-        rsp_o   => core_dmem_rsp,
+        req_i   => mem_dmem_req,
+        rsp_o   => mem_dmem_rsp,
         wcoll_o => int_wcoll
       );
   end generate gen_int_dmem;
 
   gen_ext_dmem : if not INT_DMEM_EN generate
-    core_dmem_rsp <= dmem_rsp_i;
+    mem_dmem_rsp <= dmem_rsp_i;
   end generate gen_ext_dmem;
 
   u_core : entity work.mahoraga_core
@@ -111,7 +160,14 @@ begin
       G_BUNDLE_W       => G_BUNDLE_W,
       G_PRIV_EN        => G_PRIV_EN,
       G_MMU_EN         => G_MMU_EN,
-      G_TLB_ENTRIES    => G_TLB_ENTRIES
+      G_TLB_ENTRIES    => G_TLB_ENTRIES,
+      G_CACHE_EN       => G_CACHE_EN,
+      G_ICACHE_KB      => G_ICACHE_KB,
+      G_DCACHE_KB      => G_DCACHE_KB,
+      G_ATOMIC_EN      => G_ATOMIC_EN,
+      G_BP_EN          => G_BP_EN,
+      G_BTB_ENTRIES    => G_BTB_ENTRIES,
+      G_SMT_EN         => G_SMT_EN
     )
     port map (
       clk_i       => clk_i,
@@ -134,7 +190,8 @@ begin
       dbg_rf_wa_o => dbg_rf_wa_o,
       dbg_rf_wd_o => dbg_rf_wd_o,
       dbg_flags_o => dbg_flags_o,
-      dbg_moves_o => dbg_moves_o
+      dbg_moves_o => dbg_moves_o,
+      fence_i_o   => core_fence_i
     );
 
 end architecture rtl;

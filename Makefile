@@ -16,7 +16,7 @@ WAVE_GHW  := $(BUILD_DIR)/tb_mahoraga.ghw
 
 TESTS     := test_smoke test_hardening
 
-.PHONY: all test test-generics test-stalls test-realtime test-verif test-priv test-mmu test-arch-cfg test-b64 test-linux-soc test-linux-sv32 fast-sim compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
+.PHONY: all test test-generics test-stalls test-realtime test-verif test-priv test-mmu test-arch-cfg test-b64 test-sv39 test-cache test-atomic-plic test-bp test-linux-soc test-linux-sv32 fast-sim compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
 
 all: test
 
@@ -76,7 +76,7 @@ test-generics: lint
 	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_PRIV_EN=true --stop-time=1ns
 	@echo "=== [9/10] G_PRIV_EN=true, G_MMU_EN=true ==="
 	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_PRIV_EN=true -gG_MMU_EN=true --stop-time=1ns
-	@echo "=== [10/10] G_BUNDLE_W=64, NUM_BUSES=4, N_ALU_SWAR=1, N_LSU=1 ==="
+	@echo "=== [10/14] G_BUNDLE_W=64, NUM_BUSES=4, N_ALU_SWAR=1, N_LSU=1 ==="
 	mkdir -p $(BUILD_DIR)/gen_b64
 	sed -e 's/constant NUM_BUSES[[:space:]]*:[[:space:]]*natural[[:space:]]*:=[[:space:]]*8;/constant NUM_BUSES : natural := 4;/' \
 	    -e 's/constant N_ALU_SWAR[[:space:]]*:[[:space:]]*natural[[:space:]]*:=[[:space:]]*2;/constant N_ALU_SWAR : natural := 1;/' \
@@ -88,7 +88,15 @@ test-generics: lint
 	done
 	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_b64 mahoraga_top_min
 	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_b64 mahoraga_top_min -gG_BUNDLE_W=64 --stop-time=1ns
-	@echo "=== ALL 9 GENERIC CONFIGURATIONS COMPILED & ELABORATED CLEANLY ==="
+	@echo "=== [11/14] XLEN=64 + Sv39 (G_PRIV_EN=true, G_MMU_EN=true) ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 mahoraga_top_min -gG_PRIV_EN=true -gG_MMU_EN=true --stop-time=1ns
+	@echo "=== [12/14] G_CACHE_EN=true (4 KiB I$/D$) ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_CACHE_EN=true -gG_ICACHE_KB=4 -gG_DCACHE_KB=4 --stop-time=1ns
+	@echo "=== [13/14] G_ATOMIC_EN=true ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_ATOMIC_EN=true --stop-time=1ns
+	@echo "=== [14/14] G_BP_EN=true, G_BTB_ENTRIES=64 ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_BP_EN=true -gG_BTB_ENTRIES=64 --stop-time=1ns
+	@echo "=== ALL 14 GENERIC CONFIGURATIONS COMPILED & ELABORATED CLEANLY ==="
 
 test-priv: lint
 	python3 tools/run_priv_test.py
@@ -152,6 +160,60 @@ test-b64: test-arch-cfg
 
 test-mmu: lint
 	python3 tools/run_mmu_test.py
+
+test-sv39: lint
+	@echo "=== [1/2] XLEN=64 Sv39 MMU (4K/2M/1G, RO fault, non-canonical VA, zero-stall) ==="
+	mkdir -p $(BUILD_DIR)/gen64
+	sed 's/constant XLEN[[:space:]]*:[[:space:]]*natural[[:space:]]*:=[[:space:]]*32;/constant XLEN : natural := 64;/' rtl/core/mahoraga_pkg.vhd > $(BUILD_DIR)/gen64/mahoraga_pkg.vhd
+	$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 $(BUILD_DIR)/gen64/mahoraga_pkg.vhd
+	@for f in $(filter-out rtl/core/mahoraga_pkg.vhd,$(RTL_FILES)); do \
+		$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 $$f || exit 1; \
+	done
+	$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 sim/tb/tb_sv39.vhd
+	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 tb_sv39
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 tb_sv39 -gG_STALL_STRESS=false
+	@echo "=== [2/2] XLEN=64 Sv39 MMU (G_STALL_STRESS=true) ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR)/gen64 tb_sv39 -gG_STALL_STRESS=true -gG_STALL_SEED=47836
+
+test-cache: lint
+	@echo "=== [1/2] I$/D$ + FENCE.I (G_CACHE_EN=true, zero-stall) ==="
+	python3 tools/asm/mahoraga_asm.py sw/tests/test_cache_fencei.s -o $(BUILD_DIR)/test_cache_fencei.hex
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/test_cache_fencei.hex \
+		-gG_TRACE_FILE=$(BUILD_DIR)/test_cache_rtl.txt \
+		-gG_MAX_CYCLES=4000 -gG_CACHE_EN=true -gG_ICACHE_KB=4 -gG_DCACHE_KB=4
+	@echo "=== [2/2] I$/D$ + FENCE.I (G_CACHE_EN=true, G_STALL_STRESS=true) ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/test_cache_fencei.hex \
+		-gG_TRACE_FILE=$(BUILD_DIR)/test_cache_st.txt \
+		-gG_MAX_CYCLES=8000 -gG_CACHE_EN=true -gG_ICACHE_KB=4 -gG_DCACHE_KB=4 \
+		-gG_STALL_STRESS=true -gG_STALL_SEED=44257
+	python3 -c "a=[l.split()[1:] for l in open('$(BUILD_DIR)/test_cache_rtl.txt') if 'VAL=1' in l]; b=[l.split()[1:] for l in open('$(BUILD_DIR)/test_cache_st.txt') if 'VAL=1' in l]; assert len(a)>0 and a==b, f'Cache stall mismatch: {len(a)} vs {len(b)}'; print(f'[test-cache] PASS ({len(a)} VAL=1 bundles matched across zero-stall and stall-stress)')"
+
+test-atomic-plic: lint
+	@echo "=== [1/2] Hardware Atomics LR.W/SC.W + trap invalidation (G_ATOMIC_EN=true) ==="
+	python3 tools/asm/mahoraga_asm.py sw/tests/test_atomic.s -o $(BUILD_DIR)/test_atomic.hex
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/test_atomic.hex \
+		-gG_TRACE_FILE=$(BUILD_DIR)/test_atomic_rtl.txt \
+		-gG_MAX_CYCLES=400 -gG_PRIV_EN=true -gG_ATOMIC_EN=true
+	@echo "=== [2/2] PLIC priority arbitration, threshold & claim/complete ==="
+	$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR) sim/tb/tb_plic.vhd
+	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) tb_plic
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_plic
+
+test-bp: lint
+	@echo "=== Branch Predictor (G_BP_EN=false vs G_BP_EN=true, G_BTB_ENTRIES=64) ==="
+	python3 tools/asm/mahoraga_asm.py sw/tests/test_bp_loop.s -o $(BUILD_DIR)/test_bp_loop.hex
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/test_bp_loop.hex \
+		-gG_TRACE_FILE=$(BUILD_DIR)/test_bp_off.txt \
+		-gG_MAX_CYCLES=1000 -gG_BP_EN=false
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/test_bp_loop.hex \
+		-gG_TRACE_FILE=$(BUILD_DIR)/test_bp_on.txt \
+		-gG_MAX_CYCLES=1000 -gG_BP_EN=true -gG_BTB_ENTRIES=64
+	python3 -c "off=len([l for l in open('$(BUILD_DIR)/test_bp_off.txt') if l.strip()]); on=len([l for l in open('$(BUILD_DIR)/test_bp_on.txt') if l.strip()]); assert on < off, f'BP did not reduce cycles: on={on} off={off}'; print(f'[test-bp] PASS (G_BP_EN=false: {off} cyc -> G_BP_EN=true: {on} cyc, saved {off-on} cycles)')"
 
 compiler-gen:
 	python3 sw/compiler/idf_compiler_maker.py --gen-only

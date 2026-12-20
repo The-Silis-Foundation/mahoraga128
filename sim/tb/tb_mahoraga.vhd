@@ -22,6 +22,13 @@ entity tb_mahoraga is
     G_PRIV_EN      : boolean := false;
     G_MMU_EN       : boolean := false;
     G_TLB_ENTRIES  : integer := 16;
+    G_CACHE_EN     : boolean := false;
+    G_ICACHE_KB    : natural := 4;
+    G_DCACHE_KB    : natural := 4;
+    G_ATOMIC_EN    : boolean := false;
+    G_BP_EN        : boolean := false;
+    G_BTB_ENTRIES  : natural := 64;
+    G_SMT_EN       : boolean := false;
     G_FAULT_PC     : natural := 16#7FFFFFFF#;
     G_IRQ_PC       : natural := 16#7FFFFFFF#
   );
@@ -101,7 +108,14 @@ begin
         G_BUNDLE_W     => G_BUNDLE_W,
         G_PRIV_EN      => G_PRIV_EN,
         G_MMU_EN       => G_MMU_EN,
-        G_TLB_ENTRIES  => G_TLB_ENTRIES
+        G_TLB_ENTRIES  => G_TLB_ENTRIES,
+        G_CACHE_EN     => G_CACHE_EN,
+        G_ICACHE_KB    => G_ICACHE_KB,
+        G_DCACHE_KB    => G_DCACHE_KB,
+        G_ATOMIC_EN    => G_ATOMIC_EN,
+        G_BP_EN        => G_BP_EN,
+        G_BTB_ENTRIES  => G_BTB_ENTRIES,
+        G_SMT_EN       => G_SMT_EN
       )
       port map (
         clk_i             => clk,
@@ -200,7 +214,14 @@ begin
         G_BUNDLE_W    => G_BUNDLE_W,
         G_PRIV_EN     => G_PRIV_EN,
         G_MMU_EN      => G_MMU_EN,
-        G_TLB_ENTRIES => G_TLB_ENTRIES
+        G_TLB_ENTRIES => G_TLB_ENTRIES,
+        G_CACHE_EN    => G_CACHE_EN,
+        G_ICACHE_KB   => G_ICACHE_KB,
+        G_DCACHE_KB   => G_DCACHE_KB,
+        G_ATOMIC_EN   => G_ATOMIC_EN,
+        G_BP_EN       => G_BP_EN,
+        G_BTB_ENTRIES => G_BTB_ENTRIES,
+        G_SMT_EN      => G_SMT_EN
       )
       port map (
         clk_i             => clk,
