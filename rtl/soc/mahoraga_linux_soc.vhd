@@ -25,7 +25,8 @@ entity mahoraga_linux_soc is
     G_ALU_LATENCY    : integer range 1 to 2 := 1;
     G_PRIV_EN        : boolean := false;
     G_MMU_EN         : boolean := false;
-    G_TLB_ENTRIES    : integer := 16
+    G_TLB_ENTRIES    : integer := 16;
+    G_MTIME_DIV      : natural := 1
   );
   port (
     clk_i          : in  std_logic;
@@ -181,6 +182,9 @@ begin
     );
 
   u_clint : entity work.clint
+    generic map (
+      G_MTIME_DIV => G_MTIME_DIV
+    )
     port map (
       clk_i       => clk_i,
       rst_i       => rst_i,

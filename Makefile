@@ -16,7 +16,7 @@ WAVE_GHW  := $(BUILD_DIR)/tb_mahoraga.ghw
 
 TESTS     := test_smoke test_hardening
 
-.PHONY: all test test-generics test-stalls test-realtime test-verif test-priv test-mmu test-arch-cfg test-b64 test-sv39 test-cache test-atomic-plic test-bp test-smt test-linux-soc test-linux-sv32 fast-sim compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
+.PHONY: all test test-generics test-stalls test-realtime test-verif test-priv test-mmu test-arch-cfg test-b64 test-sv39 test-cache test-atomic-plic test-bp test-smt test-linux-soc test-linux-sv32 fast-sim fast64-sim test-fast64 compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
 
 all: test
 
@@ -296,6 +296,32 @@ test-verif: lint
 
 fast-sim: | $(BUILD_DIR)
 	gcc -std=c11 -O3 -Wall -Wextra sim/fast/mahoraga_fast_sim.c -o $(BUILD_DIR)/mahoraga_fast_sim
+
+fast64-sim: | $(BUILD_DIR)
+	gcc -std=c11 -O3 -Wall -Wextra sim/fast/mahoraga64_fast_sim.c -o $(BUILD_DIR)/mahoraga64_fast_sim
+
+test-fast64: fast64-sim
+	@echo "=== Native-64 (XLEN=64, 4-bus, G_BUNDLE_W=64) GHDL vs mahoraga64_fast_sim ==="
+	mkdir -p $(BUILD_DIR)/gen_m64
+	sed -e 's/constant XLEN           : natural := 32;/constant XLEN           : natural := 64;/' \
+	    -e 's/constant NUM_BUSES      : natural := 8;/constant NUM_BUSES      : natural := 4;/' \
+	    -e 's/constant N_ALU_SWAR     : natural := 2;/constant N_ALU_SWAR     : natural := 1;/' \
+	    -e 's/constant N_LSU          : natural := 2;/constant N_LSU          : natural := 1;/' \
+	    rtl/core/mahoraga_pkg.vhd > $(BUILD_DIR)/gen_m64/mahoraga_pkg.vhd
+	$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_m64 $(BUILD_DIR)/gen_m64/mahoraga_pkg.vhd
+	@for f in $(filter-out rtl/core/mahoraga_pkg.vhd,$(RTL_FILES)); do \
+		$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_m64 $$f || exit 1; \
+	done
+	$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_m64 sim/tb/tb_mahoraga.vhd
+	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_m64 tb_mahoraga
+	python3 tools/asm/mahoraga_asm.py sw/tests/test_b64_full.s -o $(BUILD_DIR)/test_m64.hex --bundle-w 64
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR)/gen_m64 tb_mahoraga \
+		-gG_IMEM_FILE=$(BUILD_DIR)/test_m64.hex \
+		-gG_TRACE_FILE=$(BUILD_DIR)/test_m64_rtl.txt \
+		-gG_MAX_CYCLES=300 -gG_BUNDLE_W=64
+	$(BUILD_DIR)/mahoraga64_fast_sim --hex $(BUILD_DIR)/test_m64.hex \
+		--max-cycles 300 --trace $(BUILD_DIR)/test_m64_fast.txt
+	python3 -c "p=lambda s: dict(x.split('=') for x in s.split()); r=[(d['PC'].lower(),d['RFWE'],d['RFWA'],d['RFWD'].lower()) for d in (p(l) for l in open('$(BUILD_DIR)/test_m64_rtl.txt') if 'VAL=1' in l)]; f=[(d['PC'].lower(),d['RFWE'],d['RFWA'],d['RFWD'].lower()) for d in (p(l) for l in open('$(BUILD_DIR)/test_m64_fast.txt') if l.strip())]; assert r==f, f'Mismatch: '+str(next((i,r[i],f[i]) for i in range(min(len(r),len(f))) if r[i]!=f[i])) if len(r)==len(f) else f'Len {len(r)} vs {len(f)}'; print(f'[test-fast64] XLEN=64 G_BUNDLE_W=64 1:1 LOCKSTEP PASS ({len(r)} valid bundles)')"
 
 test-linux-soc: lint fast-sim
 	@echo "=== Linux SoC 3-way lockstep (GHDL vs Golden vs Fast Sim) ==="

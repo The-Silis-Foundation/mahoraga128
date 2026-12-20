@@ -77,7 +77,7 @@ Per `gen_hdr_64` in [`rtl/core/mahoraga_core.vhd`](../rtl/core/mahoraga_core.vhd
 5. **Variadic functions (`va_list`):** All variadic args occupy consecutive 8-byte slots in the standard `a0..a7` / stack layout; caller never leaves holes for `< 64`-bit promoted args (`char`/`short` promoted to 64-bit `int`).
 6. **Red zone:** **None** (interrupts/traps may immediately save state below `sp`).
 
-### 2.4 `struct pt_regs` Layout (`entry.S`, 288 bytes, 16-byte aligned)
+### 2.4 `struct pt_regs` Layout (`entry.S`, 304 bytes, 16-byte aligned)
 
 | Offset | Field | Size | Description |
 | :---: | :--- | :---: | :--- |
