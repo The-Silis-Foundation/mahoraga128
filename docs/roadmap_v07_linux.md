@@ -13,7 +13,7 @@ A segregated, gate-driven engineering roadmap from **`v0.6` (Sv32 Linux 5.0.0 bo
 
 ---
 
-## Phase 2 — Layer 1 Hardware (All Tiers, `v0.7`)
+## Phase 2 — Layer 1 Hardware (All Tiers, `v0.7`) *(Complete)*
 - **Scope:**
   1. Implement read-only `MARCH_CFG0..3` CSRs (`0x4A..0x4D`) per [arch_discovery.md](arch_discovery.md) (0 FFs, synthesized from VHDL generics).
   2. Recover **`~95–105 MHz`** on live `tierB_linux_lat2` / `tierC_linux_lat2` in Vivado 2024.1 OOC by breaking the `pc_fetch_reg` / `lsu0.base_reg → last_*tlb_reg → mmu_stall_o → scause/stval/CE` critical path (register `LSU0` effective address or add a registered L0 lookup stage).
@@ -25,7 +25,7 @@ A segregated, gate-driven engineering roadmap from **`v0.6` (Sv32 Linux 5.0.0 bo
 
 ---
 
-## Phase 3 — Layer 2 Hardware (64-bit Native Linux Generics, `v0.8`)
+## Phase 3 — Layer 2 Hardware (64-bit Native Linux Generics, `v0.8`) *(Complete)*
 - **Scope:**
   1. **`G_MMU_MODE = SV39`** (`XLEN = 64`): 3-level Sv39 page-table walker (4 KiB / 2 MiB / 1 GiB pages), `ASID`-tagged L0/L1 TLB, `satp` 64-bit layout.
   2. **`G_CACHE_EN : boolean := false`**: Parameterized `I$`/`D$` (configurable KiB via `ICACHE_KB`/`DCACHE_KB`), `AXI4` / `Wishbone` external bus bridge, hardware `FENCE.I` coherence.
@@ -38,7 +38,7 @@ A segregated, gate-driven engineering roadmap from **`v0.6` (Sv32 Linux 5.0.0 bo
 
 ---
 
-## Phase 4 — Layer 3 Hardware (Option C Split/Merge TTA-SMT, `v0.9`)
+## Phase 4 — Layer 3 Hardware (Option C Split/Merge TTA-SMT, `v0.9`) *(Complete)*
 - **Scope:**
   1. Implement `G_SMT_EN : boolean := false` per [smt_split_merge.md](smt_split_merge.md) (requires `NUM_BUSES >= 8`, `N_ALU >= 2`, `N_LSU >= 2`, `G_PRIV_EN = true`).
   2. Add `GCU1` (`PC1`, `REPEAT1`, shadow priv CSRs), 2-to-1 fair round-robin arbiter on shared `MUL0`/`SHIFT0`, and atomic `CSR_SMT_MODE` drain barrier.

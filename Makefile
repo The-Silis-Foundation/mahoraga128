@@ -16,7 +16,7 @@ WAVE_GHW  := $(BUILD_DIR)/tb_mahoraga.ghw
 
 TESTS     := test_smoke test_hardening
 
-.PHONY: all test test-generics test-stalls test-realtime test-verif test-priv test-mmu test-arch-cfg test-b64 test-sv39 test-cache test-atomic-plic test-bp test-linux-soc test-linux-sv32 fast-sim compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
+.PHONY: all test test-generics test-stalls test-realtime test-verif test-priv test-mmu test-arch-cfg test-b64 test-sv39 test-cache test-atomic-plic test-bp test-smt test-linux-soc test-linux-sv32 fast-sim compiler-gen compiler-check compiler-smoke compiler-bench bench-host eval-sim eval-synth sim lint clean
 
 all: test
 
@@ -94,9 +94,11 @@ test-generics: lint
 	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_CACHE_EN=true -gG_ICACHE_KB=4 -gG_DCACHE_KB=4 --stop-time=1ns
 	@echo "=== [13/14] G_ATOMIC_EN=true ==="
 	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_ATOMIC_EN=true --stop-time=1ns
-	@echo "=== [14/14] G_BP_EN=true, G_BTB_ENTRIES=64 ==="
+	@echo "=== [14/15] G_BP_EN=true, G_BTB_ENTRIES=64 ==="
 	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_BP_EN=true -gG_BTB_ENTRIES=64 --stop-time=1ns
-	@echo "=== ALL 14 GENERIC CONFIGURATIONS COMPILED & ELABORATED CLEANLY ==="
+	@echo "=== [15/15] G_SMT_EN=true, G_PRIV_EN=true (Option C Split/Merge) ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) mahoraga_top_min -gG_PRIV_EN=true -gG_SMT_EN=true --stop-time=1ns
+	@echo "=== ALL 15 GENERIC CONFIGURATIONS COMPILED & ELABORATED CLEANLY ==="
 
 test-priv: lint
 	python3 tools/run_priv_test.py
@@ -214,6 +216,14 @@ test-bp: lint
 		-gG_TRACE_FILE=$(BUILD_DIR)/test_bp_on.txt \
 		-gG_MAX_CYCLES=1000 -gG_BP_EN=true -gG_BTB_ENTRIES=64
 	python3 -c "off=len([l for l in open('$(BUILD_DIR)/test_bp_off.txt') if l.strip()]); on=len([l for l in open('$(BUILD_DIR)/test_bp_on.txt') if l.strip()]); assert on < off, f'BP did not reduce cycles: on={on} off={off}'; print(f'[test-bp] PASS (G_BP_EN=false: {off} cyc -> G_BP_EN=true: {on} cyc, saved {off-on} cycles)')"
+
+test-smt: lint
+	@echo "=== [1/2] Option C Split/Merge SMT (zero-stall) ==="
+	$(GHDL) -a $(GHDL_STD) --workdir=$(BUILD_DIR) sim/tb/tb_smt.vhd
+	$(GHDL) -e $(GHDL_STD) --workdir=$(BUILD_DIR) tb_smt
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_smt -gG_STALL_STRESS=false
+	@echo "=== [2/2] Option C Split/Merge SMT (G_STALL_STRESS=true) ==="
+	$(GHDL) -r $(GHDL_STD) --workdir=$(BUILD_DIR) tb_smt -gG_STALL_STRESS=true
 
 compiler-gen:
 	python3 sw/compiler/idf_compiler_maker.py --gen-only

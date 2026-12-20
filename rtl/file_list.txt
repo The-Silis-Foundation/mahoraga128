@@ -8,6 +8,8 @@ rtl/core/fu_lsu.vhd
 rtl/core/fu_gcu.vhd
 rtl/core/mmu_sv32.vhd
 rtl/core/mmu_sv39.vhd
+rtl/core/smt_arbiter.vhd
+rtl/core/smt_ctrl.vhd
 rtl/core/mahoraga_core.vhd
 rtl/mem/mem_imem.vhd
 rtl/mem/mem_dmem_tdp.vhd

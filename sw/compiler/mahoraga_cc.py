@@ -91,6 +91,7 @@ def main() -> int:
     ap.add_argument("--no-priv", dest="priv_en", action="store_false", help="Disable privilege/trap logic (G_PRIV_EN=false)")
     ap.add_argument("--mmu", dest="mmu_en", action="store_true", default=None, help="Enable Sv32 MMU/TLB (implies --priv)")
     ap.add_argument("--no-mmu", dest="mmu_en", action="store_false", help="Disable Sv32 MMU/TLB (G_MMU_EN=false)")
+    ap.add_argument("--smt", dest="smt_en", action="store_true", default=None, help="Enable Option C Split/Merge TTA-SMT (G_SMT_EN=true)")
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / "build" / "compiler_param", help="Output directory")
     ap.add_argument("--emit-vhdl-generics", action="store_true", help="Print matching mahoraga_core VHDL generic map")
     ap.add_argument("--adf-only", action="store_true", help="Allow generating ADF for >8-bus exploration (skip 128b check)")
@@ -145,6 +146,8 @@ def main() -> int:
 
     resolved = icm.generate_from_cfg(cfg, args.out_dir, str(args.archfile) if args.archfile else "cli-flags")
     resolved["bundle_w"] = cfg.get("bundle_w", 128)
+    if args.smt_en:
+        resolved["smt_en"] = True
     arch_json = args.out_dir / "arch_resolved.json"
     adf_path = args.out_dir / "mahoraga.adf"
 

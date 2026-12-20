@@ -135,6 +135,21 @@ architecture rtl of mahoraga_core is
   signal gcu_hart1_pc  : xlen_t := (others => '0');
   signal gcu_smt_req   : std_logic := '0';
   signal gcu_smt_we    : std_logic := '0';
+  signal smt_split_act : std_logic := '0';
+  signal smt_bar_stall : std_logic := '0';
+  signal smt_h1_parked : std_logic := '1';
+  signal smt_h1_pc     : xlen_t := (others => '0');
+  signal smt_h1_halted : std_logic := '1';
+  signal smt_h1_flags  : flags_t := FLAGS_ZERO;
+  signal smt_h1_csr    : xlen_t := (others => '0');
+  signal smt_mul_gnt0  : std_logic := '0';
+  signal smt_mul_gnt1  : std_logic := '0';
+  signal smt_mul_stl0  : std_logic := '0';
+  signal smt_mul_stl1  : std_logic := '0';
+  signal smt_shf_gnt0  : std_logic := '0';
+  signal smt_shf_gnt1  : std_logic := '0';
+  signal smt_shf_stl0  : std_logic := '0';
+  signal smt_shf_stl1  : std_logic := '0';
   signal lsu_resv_clr  : std_logic := '0';
   signal mmu_stall     : std_logic := '0';
   signal mmu_ifault    : std_logic := '0';
@@ -229,7 +244,7 @@ begin
     severity failure;
 
   stall_ext   <= '1' when (or lsu_stall) = '1' or imem_rsp_i.ready = '0' else '0';
-  stall_core  <= (stall_ext or mmu_stall) when G_MMU_EN else stall_ext;
+  stall_core  <= (stall_ext or mmu_stall or smt_bar_stall) when G_MMU_EN else (stall_ext or smt_bar_stall);
   any_mem_err <= imem_rsp_i.err or (or lsu_err);
 
   gen_alu_pad : for i in 0 to N_ALU_SWAR-1 generate
@@ -1068,6 +1083,60 @@ begin
   end generate gen_gcu;
 
   -- v1+ Exception/Commit-Squash Hook:
+  -- Option C Split/Merge TTA-SMT controller (0 LUTs / FFs when G_SMT_EN = false)
+  u_smt : entity work.smt_ctrl
+    generic map (
+      G_SMT_EN         => G_SMT_EN,
+      G_DIV_EN         => G_FU_DIV_EN,
+      G_RF_INDIRECT_EN => G_RF_INDIRECT_EN,
+      G_SWAR_NIBBLE_EN => G_SWAR_NIBBLE_EN,
+      G_ALU_LATENCY    => G_ALU_LATENCY
+    )
+    port map (
+      clk_i           => clk_i,
+      rst_i           => rst_i,
+      mode_we_i       => gcu_smt_we,
+      mode_req_i      => gcu_smt_req,
+      hart1_boot_pc_i => gcu_hart1_pc,
+      lsu0_busy_i     => lsu_stall(0),
+      lsu1_busy_i     => lsu_stall(N_LSU - 1),
+      h1_stall_i      => stall_core,
+      h1_bundle_val_i => bundle_val and smt_split_act,
+      h1_repeat_i     => (others => '0'),
+      h1_halt_i       => '0',
+      h1_a_we_i       => '0',
+      h1_a_data_i     => (others => '0'),
+      h1_trig_we_i    => '0',
+      h1_trig_op_i    => (others => '0'),
+      h1_trig_b_i     => (others => '0'),
+      h1_alu1_fwe_i   => alu_fwe(N_ALU_SWAR - 1),
+      h1_alu1_fz_i    => alu_fz(N_ALU_SWAR - 1),
+      h1_alu1_fc_i    => alu_fc(N_ALU_SWAR - 1),
+      h1_alu1_fany_i  => alu_fany(N_ALU_SWAR - 1),
+      h1_alu1_fall_i  => alu_fall(N_ALU_SWAR - 1),
+      h1_b1_we_i      => b1_we and smt_split_act,
+      h1_b1_data_i    => b1_data,
+      mul_req0_i      => mul_trig_we,
+      mul_req1_i      => '0',
+      shf_req0_i      => shf_trig_we,
+      shf_req1_i      => '0',
+      split_active_o  => smt_split_act,
+      barrier_stall_o => smt_bar_stall,
+      hart1_parked_o  => smt_h1_parked,
+      hart1_pc_o      => smt_h1_pc,
+      hart1_halted_o  => smt_h1_halted,
+      hart1_flags_o   => smt_h1_flags,
+      hart1_csr_o     => smt_h1_csr,
+      mul_gnt0_o      => smt_mul_gnt0,
+      mul_gnt1_o      => smt_mul_gnt1,
+      mul_stall0_o    => smt_mul_stl0,
+      mul_stall1_o    => smt_mul_stl1,
+      shf_gnt0_o      => smt_shf_gnt0,
+      shf_gnt1_o      => smt_shf_gnt1,
+      shf_stall0_o    => smt_shf_stl0,
+      shf_stall1_o    => smt_shf_stl1
+    );
+
   -- Future v1+ MMU/page-fault support will insert a 1-cycle commit/squash gate
   -- on rfw_we and dmem_req_o.we when any_mem_err = '1' and expose FU registers
   -- via GCU CSR context window (0x40..0x5F).
