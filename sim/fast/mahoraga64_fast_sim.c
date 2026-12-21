@@ -448,27 +448,63 @@ static void write_csr(Sim64 *s, uint32_t addr, uint64_t val) {
     }
 }
 
-static uint64_t alu_exec(uint8_t op, uint64_t a, uint64_t b, uint64_t m, uint8_t *carry) {
+static uint64_t alu_exec_scalar(uint8_t op, unsigned W, uint64_t a, uint64_t b, uint64_t m, uint8_t *carry) {
+    uint64_t mask = (W >= 64) ? ~0ULL : ((1ULL << W) - 1ULL);
+    uint64_t sbit = 1ULL << (W - 1);
+    uint64_t max_s = sbit - 1ULL;
+    uint64_t min_s = sbit;
+    uint64_t ua = a & mask, ub = b & mask, um = m & mask;
+    int64_t sa = (ua & sbit) ? (int64_t)(ua | ~mask) : (int64_t)ua;
+    int64_t sb = (ub & sbit) ? (int64_t)(ub | ~mask) : (int64_t)ub;
     *carry = 0;
     switch (op & 0xFu) {
-        case 0:  { __uint128_t r = (__uint128_t)a + b; *carry = (uint8_t)(r >> 64); return (uint64_t)r; }
-        case 1:  { *carry = (a >= b); return a - b; }
-        case 2:  { __uint128_t r = (__uint128_t)a + b; return (r >> 64) ? ~0ULL : (uint64_t)r; }
-        case 3:  return (a < b) ? 0ULL : (a - b);
-        case 4:  return ((int64_t)a < (int64_t)b) ? a : b;
-        case 5:  return ((int64_t)a > (int64_t)b) ? a : b;
-        case 6:  return a & b;
-        case 7:  return a | b;
-        case 8:  return a ^ b;
-        case 9:  return ~b;
-        case 10: return (a == b) ? 1ULL : 0ULL;
-        case 11: return (a < b) ? 1ULL : 0ULL;
-        case 12: return ((int64_t)a < (int64_t)b) ? 1ULL : 0ULL;
-        case 13: return (a & m) | (b & ~m);
-        case 14: return (a > b) ? 1ULL : 0ULL;
-        case 15: return ((int64_t)a > (int64_t)b) ? 1ULL : 0ULL;
+        case 0: { __uint128_t r = (__uint128_t)ua + ub; *carry = (uint8_t)((r >> W) & 1u); return (uint64_t)r & mask; }
+        case 1: { *carry = (ua >= ub); return (ua - ub) & mask; }
+        case 2: {
+            int64_t s = sa + sb;
+            if (s > (int64_t)max_s) { *carry = 1; return max_s; }
+            if (s < (int64_t)(min_s | ~mask)) { *carry = 1; return min_s; }
+            return (uint64_t)s & mask;
+        }
+        case 3: {
+            int64_t s = sa - sb;
+            if (s > (int64_t)max_s) { *carry = 1; return max_s; }
+            if (s < (int64_t)(min_s | ~mask)) { *carry = 1; return min_s; }
+            return (uint64_t)s & mask;
+        }
+        case 4:  return (sa < sb) ? ua : ub;
+        case 5:  return (sa > sb) ? ua : ub;
+        case 6:  return ua & ub;
+        case 7:  return ua | ub;
+        case 8:  return ua ^ ub;
+        case 9:  return (~ub) & mask;
+        case 10: return (ua == ub) ? 1ULL : 0ULL;
+        case 11: return (ua < ub) ? 1ULL : 0ULL;
+        case 12: return (sa < sb) ? 1ULL : 0ULL;
+        case 13: return (ua & um) | (ub & ~um);
+        case 14: return (ua > ub) ? 1ULL : 0ULL;
+        case 15: return (sa > sb) ? 1ULL : 0ULL;
         default: return 0ULL;
     }
+}
+
+static uint64_t alu_exec_lane(uint8_t op, uint8_t lane, uint64_t a, uint64_t b, uint64_t m, uint8_t *carry) {
+    // Match fu_alu_swar.vhd default (G_SWAR_NIBBLE_EN = false): LANE_8X falls back to 4X.
+    unsigned nlanes = (lane == 0) ? 1u : (lane == 1) ? 2u : 4u;
+    unsigned W = 64u / nlanes;
+    uint64_t out = 0ULL;
+    uint8_t c_last = 0;
+    for (unsigned i = 0; i < nlanes; i++) {
+        uint64_t sh = (uint64_t)(i * W);
+        uint64_t r = alu_exec_scalar(op, W, a >> sh, b >> sh, m >> sh, &c_last);
+        out |= (r << sh);
+    }
+    *carry = c_last;
+    return out;
+}
+
+static uint64_t alu_exec(uint8_t op, uint64_t a, uint64_t b, uint64_t m, uint8_t *carry) {
+    return alu_exec_lane(op, 0u, a, b, m, carry);
 }
 
 static uint64_t shf_exec(uint8_t op, uint64_t a, uint64_t b, uint64_t c) {
@@ -583,6 +619,7 @@ static int step(Sim64 *s, FILE *trace) {
 
     // Decode compact 64-bit bundle header (matching gen_hdr_64 in mahoraga_core.vhd)
     uint8_t fmt    = (uint8_t)((inst >> 62) & 3u);
+    uint8_t lane   = (uint8_t)((inst >> 60) & 3u);
     uint8_t repeat = (uint8_t)((inst >> 56) & 0xFu);
     uint8_t halt_f = (uint8_t)((inst >> 55) & 1u);
     uint8_t rfr0   = (uint8_t)((inst >> 50) & 31u);
@@ -707,7 +744,7 @@ static int step(Sim64 *s, FILE *trace) {
         else if (d == 3) s->alu_a[0] = v;
         else if (d == 4) s->alu_m[0] = v;
         else if (d >= 5 && d <= 18) {
-            uint8_t c = 0; uint64_t r = alu_exec((uint8_t)(d - 5), eff_alu_a[0], v, eff_alu_m[0], &c);
+            uint8_t c = 0; uint64_t r = alu_exec_lane((uint8_t)(d - 5), lane, eff_alu_a[0], v, eff_alu_m[0], &c);
             if (s->alu_lat == 1) {
                 s->alu_res[0] = r; s->fz = (r == 0); s->fc = c; s->fany = (r != 0); s->fall = (r != 0);
             } else {
@@ -720,7 +757,7 @@ static int step(Sim64 *s, FILE *trace) {
         else if (d == 23) s->b0 = (uint8_t)(v & 1u);
         else if (d == 24) s->b1 = (uint8_t)(v & 1u);
         else if (d == 25 || d == 26) {
-            uint8_t c = 0; uint64_t r = alu_exec((uint8_t)(d == 25 ? 14 : 15), eff_alu_a[0], v, eff_alu_m[0], &c);
+            uint8_t c = 0; uint64_t r = alu_exec_lane((uint8_t)(d == 25 ? 14 : 15), lane, eff_alu_a[0], v, eff_alu_m[0], &c);
             if (s->alu_lat == 1) {
                 s->alu_res[0] = r; s->fz = (r == 0); s->fc = c; s->fany = (r != 0); s->fall = (r != 0);
             } else {
