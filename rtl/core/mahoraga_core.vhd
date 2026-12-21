@@ -187,6 +187,8 @@ architecture rtl of mahoraga_core is
   signal eff_dfaddr    : xlen_t;
   signal rfw_we_eff    : std_logic_vector(0 to RF_WRITE_PORTS-1) := (others => '0');
   signal lsu_twe_eff   : std_logic_vector(0 to N_LSU-1) := (others => '0');
+  signal fu_pipe_busy_r : std_logic_vector(1 downto 0) := "00";
+  signal fu_busy_s      : std_logic := '0';
 
   signal stall_core   : std_logic;
   signal any_mem_err  : std_logic;
@@ -1080,6 +1082,33 @@ begin
       );
   end generate gen_lsu;
 
+  -- Async-IRQ drain hold-off: defer external/timer IRQs while any multi-cycle
+  -- FU trigger has an in-flight pipeline stage (never drops pending IRQs).
+  fu_busy_s <= '1' when (
+      (or alu_trig_we) = '1' or shf_twe_eff = '1' or mul_twe_eff = '1' or
+      (or lsu_twe_eff) = '1' or fu_pipe_busy_r /= "00"
+    ) else '0';
+
+  process (clk_i)
+    variable v_any_trig : std_logic;
+  begin
+    if rising_edge(clk_i) then
+      if rst_i = '1' then
+        fu_pipe_busy_r <= "00";
+      elsif stall_core = '0' then
+        if (or lsu_twe_eff) = '1' or mul_twe_eff = '1' or
+           (G_ALU_LATENCY = 2 and (or alu_trig_we) = '1') or
+           shf_twe_eff = '1' then
+          v_any_trig := '1';
+        else
+          v_any_trig := '0';
+        end if;
+        fu_pipe_busy_r(0) <= v_any_trig;
+        fu_pipe_busy_r(1) <= fu_pipe_busy_r(0) and (or lsu_twe_eff or mul_twe_eff);
+      end if;
+    end if;
+  end process;
+
   gen_gcu : if N_GCU > 0 generate
     u_gcu : entity work.fu_gcu
       generic map (
@@ -1126,6 +1155,7 @@ begin
         event_i           => event_i,
         irq_timer_i       => irq_timer_i,
         irq_ext_i         => irq_ext_i,
+        fu_busy_i         => fu_busy_s,
         imem_fault_i      => eff_ifault,
         imem_fault_addr_i => eff_ifaddr,
         dmem_fault_i      => eff_dfault,

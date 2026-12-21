@@ -114,6 +114,7 @@ typedef struct {
     // Peripherals
     uint64_t mtime, mtimecmp;
     uint32_t mtime_div, mtime_div_cnt;
+    int      alu_lat;
     uint32_t plic_prio, plic_pending, plic_enable, plic_threshold;
     uint8_t  uart_ier, uart_lcr, uart_mcr;
     uint32_t uart_irq_cooldown;
@@ -401,8 +402,8 @@ static uint64_t read_csr(const Sim64 *s, uint32_t addr) {
         case 0x47: return s->mscratch;
         case 0x48: return s->medeleg;
         case 0x49: return s->mideleg;
-        case 0x4A: // MARCH_CFG0: XLEN=64(1), 4B, B64(0), LAT=2, RF=64, HAS_RF_IND=1, HAS_BOOL_RF=1
-            return (1ULL << 21) | (1ULL << 20) | (64ULL << 12) | (2ULL << 10) | (4ULL << 4) | 1ULL;
+        case 0x4A: // MARCH_CFG0: XLEN=64(1), 4B, B64(0), LAT=alu_lat, RF=64, HAS_RF_IND=1, HAS_BOOL_RF=1
+            return (1ULL << 21) | (1ULL << 20) | (64ULL << 12) | ((uint64_t)(s->alu_lat == 1 ? 1 : 2) << 10) | (4ULL << 4) | 1ULL;
         case 0x4B: // MARCH_CFG1
             return (1ULL << 24) | (4ULL << 16) | (1ULL << 13) | (1ULL << 12) | (1ULL << 8) | (1ULL << 4) | 1ULL;
         case 0x4C: // MARCH_CFG2: Sv39(2), PRIV=1, ATOMIC=1
@@ -422,6 +423,10 @@ static uint64_t read_csr(const Sim64 *s, uint32_t addr) {
 static void write_csr(Sim64 *s, uint32_t addr, uint64_t val) {
     switch (addr & 0xFFu) {
         case 0x00: s->csr_status = val; break;
+        case 0x01:
+            s->b0 = (uint8_t)((val >> 5) & 1u);
+            s->b1 = (uint8_t)((val >> 6) & 1u);
+            break;
         case 0x03: s->csr_rf_sink = val & 0x7FULL; break;
         case 0x40: s->mstatus = val; break;
         case 0x41: s->mtvec = val; break;
@@ -531,8 +536,11 @@ static int step(Sim64 *s, FILE *trace) {
     }
 
     // CLINT supervisor timer (5) & PLIC UART RX external (9) interrupt injection
+    // Hold off async IRQs while any multi-cycle FU has an in-flight pipeline stage.
+    int fu_busy = s->alu_p1_en[0] || s->alu_p1_en[1] || s->shf_p1_en ||
+                  s->mul_p1_en || s->mul_p2_en || s->lsu_rsp_pend;
     if (s->uart_irq_cooldown > 0) s->uart_irq_cooldown--;
-    if (!s->rep_act && !s->redirect_pend && s->stvec && s->irq_saved_sp == 0 && (s->mstatus & 2ULL)) {
+    if (!fu_busy && !s->rep_act && !s->redirect_pend && s->stvec && s->irq_saved_sp == 0 && (s->mstatus & 2ULL)) {
         int timer_pend = (s->mtime >= s->mtimecmp);
         int uart_rx_pend = (s->uart_ier & 1u) && s->stdin_buf && s->stdin_pos < s->stdin_len;
         int uart_tx_pend = ((s->uart_ier & 2u) != 0);
@@ -700,8 +708,12 @@ static int step(Sim64 *s, FILE *trace) {
         else if (d == 4) s->alu_m[0] = v;
         else if (d >= 5 && d <= 18) {
             uint8_t c = 0; uint64_t r = alu_exec((uint8_t)(d - 5), eff_alu_a[0], v, eff_alu_m[0], &c);
-            s->alu_p1_en[0] = 1; s->alu_p1_val[0] = r; s->alu_p1_z[0] = (r == 0);
-            s->alu_p1_c[0] = c; s->alu_p1_any[0] = (r != 0); s->alu_p1_all[0] = (r != 0);
+            if (s->alu_lat == 1) {
+                s->alu_res[0] = r; s->fz = (r == 0); s->fc = c; s->fany = (r != 0); s->fall = (r != 0);
+            } else {
+                s->alu_p1_en[0] = 1; s->alu_p1_val[0] = r; s->alu_p1_z[0] = (r == 0);
+                s->alu_p1_c[0] = c; s->alu_p1_any[0] = (r != 0); s->alu_p1_all[0] = (r != 0);
+            }
         } else if (d == 19) s->alu_a[1] = v;
         else if (d == 20) s->lsu_addr = v;
         else if (d == 21) s->gcu_a = v;
@@ -709,8 +721,12 @@ static int step(Sim64 *s, FILE *trace) {
         else if (d == 24) s->b1 = (uint8_t)(v & 1u);
         else if (d == 25 || d == 26) {
             uint8_t c = 0; uint64_t r = alu_exec((uint8_t)(d == 25 ? 14 : 15), eff_alu_a[0], v, eff_alu_m[0], &c);
-            s->alu_p1_en[0] = 1; s->alu_p1_val[0] = r; s->alu_p1_z[0] = (r == 0);
-            s->alu_p1_c[0] = c; s->alu_p1_any[0] = (r != 0); s->alu_p1_all[0] = (r != 0);
+            if (s->alu_lat == 1) {
+                s->alu_res[0] = r; s->fz = (r == 0); s->fc = c; s->fany = (r != 0); s->fall = (r != 0);
+            } else {
+                s->alu_p1_en[0] = 1; s->alu_p1_val[0] = r; s->alu_p1_z[0] = (r == 0);
+                s->alu_p1_c[0] = c; s->alu_p1_any[0] = (r != 0); s->alu_p1_all[0] = (r != 0);
+            }
         } else if (d == 27) {
             s->csr_out = read_csr(s, (uint32_t)v);
         } else if (d == 28) {
@@ -932,11 +948,13 @@ int main(int argc, char **argv) {
     int is_hex = 0;
     uint64_t max_cycles = 1000000ULL;
     uint32_t mtime_div = 1u;
+    int alu_lat = 2;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--hex")) is_hex = 1;
         else if (!strcmp(argv[i], "--max-cycles") && i + 1 < argc) max_cycles = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--mtime-div") && i + 1 < argc) mtime_div = (uint32_t)strtoul(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--alu-lat") && i + 1 < argc) alu_lat = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--trace") && i + 1 < argc) trace_path = argv[++i];
         else if (!strcmp(argv[i], "--stdin") && i + 1 < argc) stdin_str = argv[++i];
         else if (!strcmp(argv[i], "--elf") && i + 1 < argc) path = argv[++i];
@@ -953,6 +971,7 @@ int main(int argc, char **argv) {
     s->priv = 3u;
     s->mtimecmp = ~0ULL;
     s->mtime_div = mtime_div ? mtime_div : 1u;
+    s->alu_lat = (alu_lat == 1) ? 1 : 2;
     s->uart_out = stdout;
     if (stdin_str) {
         s->stdin_buf = stdin_str;

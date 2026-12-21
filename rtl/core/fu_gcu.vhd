@@ -59,6 +59,7 @@ entity fu_gcu is
     -- Optional Privilege / Trap / IRQ inputs (used when G_PRIV_EN = true)
     irq_timer_i       : in  std_logic := '0';
     irq_ext_i         : in  std_logic := '0';
+    fu_busy_i         : in  std_logic := '0';
     imem_fault_i      : in  std_logic := '0';
     imem_fault_addr_i : in  xlen_t := (others => '0');
     dmem_fault_i      : in  std_logic := '0';
@@ -377,8 +378,9 @@ begin
           v_cause := 2;
           v_tval  := std_logic_vector(to_unsigned(v_csr, XLEN));
         end if;
-      -- 2. Asynchronous IRQs on clean non-branch, non-REPEAT bundle boundaries
-      elsif redir_pend_reg = '0' and tbl_jump_pend = '0' and rep_cnt_reg = 0 and unsigned(repeat_i) = 0 then
+      -- 2. Asynchronous IRQs on clean non-branch, non-REPEAT, drained-FU boundaries
+      elsif redir_pend_reg = '0' and tbl_jump_pend = '0' and rep_cnt_reg = 0 and
+            unsigned(repeat_i) = 0 and fu_busy_i = '0' then
         if irq_ext_i = '1' and mie_reg(11) = '1' and v_m_irq_en then
           v_fire  := true;
           v_irq   := '1';
@@ -698,6 +700,9 @@ begin
                 if op_a_reg(2) = '0' then
                   err_sticky <= '0';
                 end if;
+              elsif v_csr_addr = CSR_FLAGS then
+                flags_reg.b0 <= op_a_reg(5);
+                flags_reg.b1 <= op_a_reg(6);
               elsif v_csr_addr = CSR_RF_SINK then
                 rf_sink_en_reg  <= op_a_reg(6);
                 rf_sink_idx_reg <= op_a_reg(RF_ADDR_W-1 downto 0);
