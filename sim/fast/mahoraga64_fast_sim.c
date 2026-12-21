@@ -359,6 +359,10 @@ static void mem_write(Sim64 *s, uint64_t va, unsigned width, uint64_t val) {
         return;
     }
     if ((addr & ~0xFFFFULL) == SYSCON_BASE) {
+        if ((val & 0xFFFFULL) == 0x7777ULL)
+            fprintf(stderr, "[mahoraga64_fast_sim] SYSCON reboot requested (0x7777)\n");
+        else if ((val & 0xFFFFULL) == 0x5555ULL)
+            fprintf(stderr, "[mahoraga64_fast_sim] SYSCON poweroff requested (0x5555)\n");
         s->halted = 1;
         return;
     }
