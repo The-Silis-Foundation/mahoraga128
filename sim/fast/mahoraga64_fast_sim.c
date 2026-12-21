@@ -290,8 +290,11 @@ static uint64_t mem_read(Sim64 *s, uint64_t va, unsigned width) {
         }
         if (off == 1u)
             return (uint64_t)s->uart_ier;
-        if (off == 2u)
-            return (rx_ready && (s->uart_ier & 1u)) ? 0x04ULL : 0x01ULL; // IIR: RDA / none
+        if (off == 2u) {
+            if (rx_ready && (s->uart_ier & 1u)) return 0x04ULL; // IIR: RDA
+            if (s->uart_ier & 2u) return 0x02ULL;                // IIR: THRI
+            return 0x01ULL;                                      // IIR: none
+        }
         if (off == 3u)
             return (uint64_t)s->uart_lcr;
         if (off == 4u)
@@ -309,11 +312,13 @@ static uint64_t mem_read(Sim64 *s, uint64_t va, unsigned width) {
     if ((addr & ~0xFFFFFFULL) == PLIC_BASE) {
         uint64_t off = addr & 0xFFFFFFULL;
         int rx_ready = (s->stdin_buf && s->stdin_pos < s->stdin_len && (s->uart_ier & 1u));
+        int tx_ready = ((s->uart_ier & 2u) != 0);
+        int uart_irq = rx_ready || tx_ready;
         if (off == 0x000004u) return s->plic_prio;
-        if (off == 0x001000u) return rx_ready ? 2ULL : 0ULL;
+        if (off == 0x001000u) return uart_irq ? 2ULL : 0ULL;
         if (off == 0x002000u) return s->plic_enable;
         if (off == 0x200000u) return s->plic_threshold;
-        if (off == 0x200004u) return rx_ready ? 1ULL : 0ULL; // claim IRQ 1
+        if (off == 0x200004u) return uart_irq ? 1ULL : 0ULL; // claim IRQ 1
         return 0ULL;
     }
 
@@ -336,7 +341,10 @@ static void mem_write(Sim64 *s, uint64_t va, unsigned width, uint64_t val) {
             fputc((int)(val & 0xFFu), s->uart_out);
             fflush(s->uart_out);
         } else if (off == 1u) {
+            uint8_t prev = s->uart_ier;
             s->uart_ier = (uint8_t)(val & 0xFFu);
+            if (!(prev & 2u) && (s->uart_ier & 2u))
+                s->uart_irq_cooldown = 0;
         } else if (off == 3u) {
             s->uart_lcr = (uint8_t)(val & 0xFFu);
         } else if (off == 4u) {
@@ -522,10 +530,12 @@ static int step(Sim64 *s, FILE *trace) {
     if (s->uart_irq_cooldown > 0) s->uart_irq_cooldown--;
     if (!s->rep_act && !s->redirect_pend && s->stvec && s->irq_saved_sp == 0 && (s->mstatus & 2ULL)) {
         int timer_pend = (s->mtime >= s->mtimecmp);
+        int uart_rx_pend = (s->uart_ier & 1u) && s->stdin_buf && s->stdin_pos < s->stdin_len;
+        int uart_tx_pend = ((s->uart_ier & 2u) != 0);
         int uart_pend  = (!timer_pend && s->uart_irq_cooldown == 0 &&
-                          (s->uart_ier & 1u) && s->stdin_buf && s->stdin_pos < s->stdin_len);
+                          (uart_rx_pend || uart_tx_pend));
         if (timer_pend || uart_pend) {
-            if (uart_pend) s->uart_irq_cooldown = 200000u;
+            if (uart_pend) s->uart_irq_cooldown = uart_tx_pend ? 50000u : 200000u;
             save_tta_latches(s);
             s->sepc = s->pc_fetch;
             s->scause = (1ULL << 63) | (timer_pend ? 5ULL : 9ULL);
