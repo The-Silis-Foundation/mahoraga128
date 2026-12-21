@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Mahoraga `v0.7+` Phased Architecture & Linux Roadmap (`docs/roadmap_v07_linux.md`)
 
-A segregated, gate-driven engineering roadmap from **`v0.6` (Sv32 Linux 5.0.0 booted via software emulation)** to **native 64-bit Linux + Option C Split/Merge TTA-SMT**. Each phase has explicit exit criteria and mandatory lockstep gates.
+A segregated, gate-driven engineering roadmap from **`v0.6` (Sv32 Linux 5.0.0 booted via software emulation)** to **native 64-bit Linux + Split/Merge TTA-SMT**. Each milestone has explicit exit criteria and mandatory lockstep gates.
 
 ---
 
@@ -38,7 +38,7 @@ A segregated, gate-driven engineering roadmap from **`v0.6` (Sv32 Linux 5.0.0 bo
 
 ---
 
-## Phase 4 — Layer 3 Hardware (Option C Split/Merge TTA-SMT, `v0.9`) *(Complete)*
+## Layer 3 Hardware — Split/Merge TTA-SMT (`v0.9`) *(Complete)*
 - **Scope:**
   1. Implement `G_SMT_EN : boolean := false` per [smt_split_merge.md](smt_split_merge.md) (requires `NUM_BUSES >= 8`, `N_ALU >= 2`, `N_LSU >= 2`, `G_PRIV_EN = true`).
   2. Add `GCU1` (`PC1`, `REPEAT1`, shadow priv CSRs), 2-to-1 fair round-robin arbiter on shared `MUL0`/`SHIFT0`, and atomic `CSR_SMT_MODE` drain barrier.
@@ -50,13 +50,13 @@ A segregated, gate-driven engineering roadmap from **`v0.6` (Sv32 Linux 5.0.0 bo
 
 ---
 
-## Phase 5 — Native Linux Software Stack (`v1.0`)
+## Native Linux Software Stack (`v1.0`)
 - **Scope:**
   1. Upstream-style **LLVM backend** (`lib/Target/Mahoraga`) + **`lld`** linker targeting both `64b` (4-bus) and `128b` (8-bus) bundles.
   2. Static **`musl` + BusyBox** rootfs cross-compiled natively for Mahoraga.
   3. **`arch/mahoraga`** Linux kernel port:
-     - Boot-time probing of `MARCH_CFG0..3` with **Option A `ALTERNATIVES`** patching.
+     - Boot-time probing of `MARCH_CFG0..3` with **`ALTERNATIVES`** patching.
      - Sv39 paging, PLIC/CLINT IRQs, 8250 UART console.
-     - Optional **Option C Split/Merge** SMP (`cpu_up`/`cpu_down` merge barrier for burst compute).
+     - Optional **Split/Merge** SMP (`cpu_up`/`cpu_down` merge barrier for burst compute).
 - **Exit Criteria & Gates:**
   - Single portable `arch/mahoraga` `vmlinux` boots natively to interactive BusyBox `/ #` on both `Mahoraga-Linux` (1-hart 4B) and `Mahoraga-SMT` (2-hart SMP 8B), verified in simulation and on FPGA silicon.

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Mahoraga-64 Native psABI & ELF64 Specification (`docs/abi_mahoraga64.md`)
 
-**Status:** Frozen Draft (`v0.9.2` / Phase 5.0 baseline)
+**Status:** Frozen Draft (`v0.9.2` baseline)
 **Target Triple:** `mahoraga64-unknown-linux-musl` (bare-metal: `mahoraga64-unknown-elf`)
 **Grounded in RTL:** [`rtl/core/mahoraga_pkg.vhd`](../rtl/core/mahoraga_pkg.vhd), [`rtl/core/mahoraga_core.vhd`](../rtl/core/mahoraga_core.vhd), [`docs/encoding.md`](encoding.md), [`docs/arch_discovery.md`](arch_discovery.md), [`docs/priv_traps.md`](priv_traps.md).
 

@@ -653,6 +653,43 @@ static int step(Sim64 *s, FILE *trace) {
     if (s->mul_p2_en) { s->mul_res = s->mul_p2; s->mul_p2_en = 0; }
     if (s->mul_p1_en) { s->mul_p2 = s->mul_p1; s->mul_p2_en = 1; s->mul_p1_en = 0; }
 
+    // Pre-latch same-cycle operand updates before evaluating FU triggers so
+    // mahoraga64_fast_sim matches RTL VHDL-2008 1:1 (fu_alu_swar, fu_shift_perm,
+    // fu_mul_div, fu_lsu all accept same-cycle OP_A + TRIG / ADDR + WDATA + TRIG).
+    uint64_t eff_alu_a[2] = { s->alu_a[0], s->alu_a[1] };
+    uint64_t eff_alu_m[2] = { s->alu_m[0], s->alu_m[1] };
+    uint64_t eff_shf_a    = s->shf_a;
+    uint64_t eff_shf_c    = s->shf_c;
+    uint64_t eff_mul_a    = s->mul_a;
+    uint64_t eff_lsu_addr = s->lsu_addr;
+    uint64_t eff_lsu_wd   = s->lsu_wdata;
+    if (bus_act[0]) {
+        uint8_t d = dc[0]; uint64_t v = src_val[0];
+        if (d == 3) eff_alu_a[0] = v;
+        else if (d == 4) eff_alu_m[0] = v;
+        else if (d == 19) eff_alu_a[1] = v;
+        else if (d == 20) eff_lsu_addr = v;
+    }
+    if (bus_act[1]) {
+        uint8_t d = dc[1]; uint64_t v = src_val[1];
+        if (d == 3) eff_alu_a[1] = v;
+        else if (d == 4) eff_alu_m[1] = v;
+        else if (d == 19) eff_alu_a[0] = v;
+        else if (d == 20) eff_shf_a = v;
+        else if (d == 27) eff_lsu_wd = v;
+    }
+    if (bus_act[2]) {
+        uint8_t d = dc[2]; uint64_t v = src_val[2];
+        if (d == 3) eff_shf_a = v;
+        else if (d == 4) eff_shf_c = v;
+        else if (d == 20) eff_alu_a[0] = v;
+        else if (d == 21) eff_alu_a[1] = v;
+    }
+    if (bus_act[3]) {
+        uint8_t d = dc[3]; uint64_t v = src_val[3];
+        if (d == 3) eff_mul_a = v;
+    }
+
     // Apply destination writes for BUS0..BUS3 (exact NUM_BUSES < 5 remap)
     int rf_we = 0;
     uint64_t rf_wd = 0;
@@ -662,7 +699,7 @@ static int step(Sim64 *s, FILE *trace) {
         else if (d == 3) s->alu_a[0] = v;
         else if (d == 4) s->alu_m[0] = v;
         else if (d >= 5 && d <= 18) {
-            uint8_t c = 0; uint64_t r = alu_exec((uint8_t)(d - 5), s->alu_a[0], v, s->alu_m[0], &c);
+            uint8_t c = 0; uint64_t r = alu_exec((uint8_t)(d - 5), eff_alu_a[0], v, eff_alu_m[0], &c);
             s->alu_p1_en[0] = 1; s->alu_p1_val[0] = r; s->alu_p1_z[0] = (r == 0);
             s->alu_p1_c[0] = c; s->alu_p1_any[0] = (r != 0); s->alu_p1_all[0] = (r != 0);
         } else if (d == 19) s->alu_a[1] = v;
@@ -671,7 +708,7 @@ static int step(Sim64 *s, FILE *trace) {
         else if (d == 23) s->b0 = (uint8_t)(v & 1u);
         else if (d == 24) s->b1 = (uint8_t)(v & 1u);
         else if (d == 25 || d == 26) {
-            uint8_t c = 0; uint64_t r = alu_exec((uint8_t)(d == 25 ? 14 : 15), s->alu_a[0], v, s->alu_m[0], &c);
+            uint8_t c = 0; uint64_t r = alu_exec((uint8_t)(d == 25 ? 14 : 15), eff_alu_a[0], v, eff_alu_m[0], &c);
             s->alu_p1_en[0] = 1; s->alu_p1_val[0] = r; s->alu_p1_z[0] = (r == 0);
             s->alu_p1_c[0] = c; s->alu_p1_any[0] = (r != 0); s->alu_p1_all[0] = (r != 0);
         } else if (d == 27) {
@@ -712,7 +749,7 @@ static int step(Sim64 *s, FILE *trace) {
         else if (d == 3) s->alu_a[1] = v;
         else if (d == 4) s->alu_m[1] = v;
         else if (d >= 5 && d <= 18) {
-            uint8_t c = 0; uint64_t r = alu_exec((uint8_t)(d - 5), s->alu_a[1], v, s->alu_m[1], &c);
+            uint8_t c = 0; uint64_t r = alu_exec((uint8_t)(d - 5), eff_alu_a[1], v, eff_alu_m[1], &c);
             s->alu_p1_en[1] = 1; s->alu_p1_val[1] = r; s->alu_p1_z[1] = (r == 0);
             s->alu_p1_c[1] = c; s->alu_p1_any[1] = (r != 0); s->alu_p1_all[1] = (r != 0);
         } else if (d == 19) s->alu_a[0] = v;
@@ -720,7 +757,7 @@ static int step(Sim64 *s, FILE *trace) {
         else if (d == 23) s->b0 = (uint8_t)(v & 1u);
         else if (d == 24) s->b1 = (uint8_t)(v & 1u);
         else if (d == 25 || d == 26) {
-            uint8_t c = 0; uint64_t r = alu_exec((uint8_t)(d == 25 ? 14 : 15), s->alu_a[1], v, s->alu_m[1], &c);
+            uint8_t c = 0; uint64_t r = alu_exec((uint8_t)(d == 25 ? 14 : 15), eff_alu_a[1], v, eff_alu_m[1], &c);
             s->alu_p1_en[1] = 1; s->alu_p1_val[1] = r; s->alu_p1_z[1] = (r == 0);
             s->alu_p1_c[1] = c; s->alu_p1_any[1] = (r != 0); s->alu_p1_all[1] = (r != 0);
         } else if (d == 27) s->lsu_wdata = v; // NUM_BUSES < 5 remap: LSU0.WDATA
@@ -732,7 +769,7 @@ static int step(Sim64 *s, FILE *trace) {
         else if (d == 4) s->shf_c = v;
         else if (d >= 5 && d <= 19) {
             uint8_t op = (uint8_t)(d - 5);
-            uint64_t r = shf_exec(op, s->shf_a, v, s->shf_c);
+            uint64_t r = shf_exec(op, eff_shf_a, v, eff_shf_c);
             if (op == 7) { s->shf_p1 = r; s->shf_p1_en = 1; }
             else s->shf_res = r;
         } else if (d == 20) s->alu_a[0] = v;
@@ -745,28 +782,28 @@ static int step(Sim64 *s, FILE *trace) {
         if (d == 1) { rf_we = 1; rf_wd = v; }
         else if (d == 3) s->mul_a = v;
         else if (d >= 4 && d <= 13) {
-            s->mul_p1 = mul_exec((uint8_t)(d - 4), s->mul_a, v);
+            s->mul_p1 = mul_exec((uint8_t)(d - 4), eff_mul_a, v);
             s->mul_p1_en = 1;
         } else if (d >= 15 && d <= 28) {
             uint8_t op = (uint8_t)(d - 15);
-            uint64_t eff = s->lsu_addr + v;
+            uint64_t eff = eff_lsu_addr + v;
             switch (op) {
                 case 0: s->lsu_rsp_val = (uint64_t)(int64_t)(int8_t)mem_read(s, eff, 1); s->lsu_rsp_pend = 1; break;
                 case 1: s->lsu_rsp_val = mem_read(s, eff, 1) & 0xFFULL; s->lsu_rsp_pend = 1; break;
                 case 2: s->lsu_rsp_val = (uint64_t)(int64_t)(int16_t)mem_read(s, eff, 2); s->lsu_rsp_pend = 1; break;
                 case 3: s->lsu_rsp_val = mem_read(s, eff, 2) & 0xFFFFULL; s->lsu_rsp_pend = 1; break;
                 case 4: s->lsu_rsp_val = (uint64_t)(int64_t)(int32_t)mem_read(s, eff, 4); s->lsu_rsp_pend = 1; break;
-                case 5: mem_write(s, eff, 1, s->lsu_wdata); break;
-                case 6: mem_write(s, eff, 2, s->lsu_wdata); break;
-                case 7: mem_write(s, eff, 4, s->lsu_wdata); break;
+                case 5: mem_write(s, eff, 1, eff_lsu_wd); break;
+                case 6: mem_write(s, eff, 2, eff_lsu_wd); break;
+                case 7: mem_write(s, eff, 4, eff_lsu_wd); break;
                 case 8: s->lsu_rsp_val = mem_read(s, eff, 8); s->lsu_rsp_pend = 1; break;
-                case 9: mem_write(s, eff, 8, s->lsu_wdata); break;
+                case 9: mem_write(s, eff, 8, eff_lsu_wd); break;
                 case 10: // LR.W
                     s->lsu_rsv_addr = eff; s->lsu_rsv_valid = 1;
                     s->lsu_rsp_val = (uint64_t)(int64_t)(int32_t)mem_read(s, eff, 4); s->lsu_rsp_pend = 1; break;
                 case 11: // SC.W
                     if (s->lsu_rsv_valid && (eff & ~7ULL) == (s->lsu_rsv_addr & ~7ULL)) {
-                        mem_write(s, eff, 4, s->lsu_wdata); s->lsu_rsp_val = 0ULL;
+                        mem_write(s, eff, 4, eff_lsu_wd); s->lsu_rsp_val = 0ULL;
                     } else s->lsu_rsp_val = 1ULL;
                     s->lsu_rsv_valid = 0; s->lsu_rsp_pend = 1; break;
                 case 12: // LR.D
@@ -774,7 +811,7 @@ static int step(Sim64 *s, FILE *trace) {
                     s->lsu_rsp_val = mem_read(s, eff, 8); s->lsu_rsp_pend = 1; break;
                 case 13: // SC.D
                     if (s->lsu_rsv_valid && (eff & ~7ULL) == (s->lsu_rsv_addr & ~7ULL)) {
-                        mem_write(s, eff, 8, s->lsu_wdata); s->lsu_rsp_val = 0ULL;
+                        mem_write(s, eff, 8, eff_lsu_wd); s->lsu_rsp_val = 0ULL;
                     } else s->lsu_rsp_val = 1ULL;
                     s->lsu_rsv_valid = 0; s->lsu_rsp_pend = 1; break;
                 default: break;

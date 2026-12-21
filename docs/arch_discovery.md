@@ -62,7 +62,7 @@ Legacy `CSR_MFEAT0` (`0x10`) and `CSR_MFEAT1` (`0x11`) remain preserved for back
 | `[24]` | `HAS_PRIV` | `1` when `G_PRIV_EN = true` (M/S/U rings + trap CSRs) |
 | `[25]` | `HAS_ATOMICS` | `1` when `G_ATOMIC_EN = true` (`LR`/`SC` hardware reservation) |
 | `[26]` | `HAS_BP` | `1` when `G_BP_EN = true` (BTB + 2-bit branch predictor) |
-| `[27]` | `HAS_SMT` | `1` when `G_SMT_EN = true` (Option C Split/Merge TTA-SMT) |
+| `[27]` | `HAS_SMT` | `1` when `G_SMT_EN = true` (Split/Merge TTA-SMT) |
 | `[31:28]` | `RESERVED` | Reads as `0` |
 
 ### `MARCH_CFG3` (`0x4D`) — ABI & Extension Revision
@@ -82,7 +82,7 @@ Legacy `CSR_MFEAT0` (`0x10`) and `CSR_MFEAT1` (`0x11`) remain preserved for back
 2. Read `MARCH_CFG1` (`0x4B`) to select hardware `MUL`/`DIV`/`SWAR`/`PEXT` paths versus compact software fallbacks when running on `Mahoraga-Pico` (`N_MUL=0`, `HAS_DIV=0`).
 3. Verify `MARCH_CFG2` (`0x4C`) before touching `satp` or `CACHE` maintenance triggers.
 
-### Linux Kernel `ALTERNATIVES` (Option A)
+### Linux Kernel `ALTERNATIVES` Patching
 During early boot (`arch/mahoraga/kernel/setup.c`), a single portable `vmlinux` image:
 1. Reads `MARCH_CFG0..3` once on the boot hart.
 2. Populates a feature bitmap (`MHG_FEAT_SWAR`, `MHG_FEAT_MUL`, `MHG_FEAT_DIV`, `MHG_FEAT_DUAL_ALU`, `MHG_FEAT_DUAL_LSU`, `MHG_FEAT_SV32`, `MHG_FEAT_SV39`, `MHG_FEAT_ATOMICS`, `MHG_FEAT_SMT`).

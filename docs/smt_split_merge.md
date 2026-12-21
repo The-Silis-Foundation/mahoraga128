@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# Mahoraga Option C — Split/Merge TTA-SMT (`docs/smt_split_merge.md`)
+# Mahoraga Split/Merge TTA-SMT (`docs/smt_split_merge.md`)
 
 **Status:** Specification (scheduled for **Phase 4 / Layer 3** — see [roadmap_v07_linux.md](roadmap_v07_linux.md)).
 

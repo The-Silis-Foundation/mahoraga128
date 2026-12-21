@@ -412,7 +412,7 @@ Synthesized directly from repository RTL (`8709fc5`) with binary-search `FMAX_FI
 > **Key Takeaways:**
 > - **`eff_addr_reg` + L0 perm pre-decode vs. `d9d0627` (`tierC_linux_lat2`):** LUTs dropped `9,648 → 9,591` (**-57**), FFs dropped `3,240 → 3,214` (**-26**), `u_mmu` dropped `911 → 904` LUTs, and achieved $f_{\max}$ improved `75.80 → 76.32 MHz` with `mmu_sv32` completely off the critical path.
 > - **LUTRAM `BTB` split (`fu_gcu.vhd`):** Splitting `btb_valid_reg` (64 FFs, reset/`FENCE.I`-cleared) from reset-free `btb_tag_ram`/`btb_tgt_ram`/`btb_ctr_ram` saved **`-2,419` LUTs / `-4,215` FFs (`+2.46 MHz`)** on `tierB_linux_lat2_b64`, **`-4,102` LUTs / `-8,320` FFs (`+5.34 MHz`)** on `tierB_linux64_sv39`, and **`-2,260` LUTs / `-4,174` FFs (`+4.51 MHz`)** on `tierC_smt`.
-> - **Live `IFETCH1` Option C SMT (`v0.9.2`):** Driving `imem1_addr_o`/`imem1_req_o`/`imem1_rdata_i` directly from `GCU1` keeps the full dual-hart control plane live in core-only OOC (**`+430` LUTs / `+311` FFs**, **`-0.26 MHz`** vs. trimmed `v0.9.1`). Verified end-to-end by `make test-smt` (4/4 PASS including `tb_smt_dual_stream`).
+> - **Live `IFETCH1` Split/Merge SMT (`v0.9.2`):** Driving `imem1_addr_o`/`imem1_req_o`/`imem1_rdata_i` directly from `GCU1` keeps the full dual-hart control plane live in core-only OOC (**`+430` LUTs / `+311` FFs**, **`-0.26 MHz`** vs. trimmed `v0.9.1`). Verified end-to-end by `make test-smt` (4/4 PASS including `tb_smt_dual_stream`).
 
 ### 14.2 Live Nexys A7-100T Silicon Verification (`v0.9`, `50.00 MHz`)
 

@@ -467,12 +467,12 @@ All SoC wrappers live under `rtl/soc/`: [clint.vhd](rtl/soc/clint.vhd), [plic.vh
 
 ## Roadmap
 
-- **Phase 6B (Parallelisation):**  
-  - *Option A:* LLVM Post-RA 4-bus TTA Move Packetizer (`.text` compression + IPC boost).  
-  - *Option C:* Parallel Linux scheduler (`CSR_SMT_MODE` Split/Merge SMT) + RTL async-IRQ FU-latch safety (`rtl/core/mahoraga_core.vhd`).
-- **Phase 6C (128 MiB Userspace Stack):** `Lua`, `tcc`, `ncurses`/`htop`, `dropbear`, `httpd`, SD-card rootfs (`Python 3`, `SQLite`, `git`, `Doom`).
-- **Phase 6D (Performance Benchmark):** Head-to-head **Mahoraga64 vs. RV64** fixed-point 3D ASCII renderer (`cycles/frame`, IPC, bundle count, compute FPS at equal clock).
-- **Phase 7 (Real Silicon & `sys_mahoraga_lane`):** Nexys A7 (128 MiB DDR2) & ZCU102 FPGA bring-up + protocol-agnostic bus-leasing ABI.
+- **Parallelization:**  
+  - *Post-RA 4-Bus TTA Move Packetizer:* Multi-slot instruction packing (`.text` compression + IPC boost).  
+  - *Split/Merge SMT:* Parallel Linux scheduler (`CSR_SMT_MODE`) + RTL async-IRQ FU-latch safety (`rtl/core/mahoraga_core.vhd`).
+- **128 MiB Userspace Stack:** `Lua`, `tcc`, `ncurses`/`htop`, `dropbear`, `httpd`, SD-card rootfs (`Python 3`, `SQLite`, `git`, `Doom`).
+- **3D ASCII Benchmark:** Head-to-head **Mahoraga64 vs. RV64** fixed-point 3D ASCII renderer (`cycles/frame`, IPC, bundle count, compute FPS at equal clock).
+- **FPGA Silicon Bring-Up & `sys_mahoraga_lane`:** Nexys A7 (128 MiB DDR2) & ZCU102 FPGA bring-up + protocol-agnostic bus-leasing ABI.
 
 ---
 
